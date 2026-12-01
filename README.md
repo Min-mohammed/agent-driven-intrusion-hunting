@@ -1,6 +1,6 @@
 # Agent-driven intrusion hunting workbook for Microsoft Sentinel
 
-Version 6.3. A community hunting workbook for detecting and investigating compromise by automated, agent-driven offensive tooling. It follows the intrusion path across internet-facing applications, hosts, credentials, identity, Azure/AWS control planes, data access, persistence, and AI agents — and starts by showing what your workspace can and cannot see.
+Version 6.3. A community hunting workbook for detecting and investigating compromise by automated, agent-driven offensive tooling such as ARTEX, CAIRN, etc. It follows the intrusion path across internet-facing applications, hosts, credentials, identity, Azure/AWS control planes, data access, persistence, and AI agents — and starts by showing what your workspace can and cannot see.
 
 > **Disclaimer & status:** This is an independent, personal community project provided under the [MIT License](LICENSE) as-is, without warranty. It is **not** an official Microsoft product and does not represent Microsoft. Findings produced by this workbook are investigative leads until validated by an analyst. Initial import and query behavior have been tested in a live Sentinel environment alongside full static schema verification (see [`VALIDATION.md`](VALIDATION.md)); because optional tables and connectors vary by environment, run the quick checks in [`TEST_PLAN.md`](TEST_PLAN.md) in your own workspace.
 
