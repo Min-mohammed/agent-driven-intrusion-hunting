@@ -1,0 +1,81 @@
+// HUNT: T4-07 Directory changes: credentials, roles, users, consent and owners
+// MITRE ATT&CK: T1098.001, T1098.003, T1136.003, T1484.002
+// PURPOSE: Audit log changes that create or extend access: credentials on applications and service principals, role assignments, new users and guests, consent, owners, federated credentials and domain federation.
+// FINGERPRINT
+// TABLES: AuditLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectAppIds = _arr(_i.app);
+let SuspectAccounts = _arr(_i.acct);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let VendorAppIds = _lst(tolower("{VendorAppIds:escapejson}"));
+let ConsentRiskScopes = _lst(tolower("{ConsentRiskScopes:escapejson}"));
+let DirectoryWritePermissions = _lst(tolower("{DirectoryWritePermissions:escapejson}"));
+let HasIPs = array_length(SuspectIPs) > 0;
+let HasAppIds = array_length(SuspectAppIds) > 0;
+let HasAccounts = array_length(SuspectAccounts) > 0;
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Operation:string, Result:string, Actor:string, ActorId:string, ActorIp:string, ActorIsApp:bool, InitiatorAppId:string, Target:string, TargetId:string, TargetBlob:string)[]),
+    (
+    AuditLogs
+    | where TimeGenerated between (_s .. _e)
+    | where OperationName has_any ("Add service principal credentials", "Certificates and secrets management", "Add member to role", "Add eligible member to role", "Add app role assignment", "Add delegated permission grant", "Consent to application", "Add owner to application", "Add owner to service principal", "Add user", "Invite external user", "Add service principal", "Add application", "Set federation settings on domain", "Set domain authentication") or (OperationName has "Update application" and tostring(TargetResources) has "FederatedIdentityCredentials")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(tostring(InitiatedBy.user.ipAddress)))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(tostring(InitiatedBy.user.ipAddress)) or (array_length(IocIds) > 0 and (tostring(InitiatedBy) has_any (IocIds) or tostring(TargetResources) has_any (IocIds)))
+    | extend Actor = tostring(coalesce(InitiatedBy.user.userPrincipalName, InitiatedBy.app.displayName)), ActorId = tolower(tostring(coalesce(InitiatedBy.user.id, InitiatedBy.app.servicePrincipalId))), ActorIp = tostring(InitiatedBy.user.ipAddress)
+    | project TimeGenerated, Operation = tostring(OperationName), Result = tostring(Result), Actor, ActorId, ActorIp, ActorIsApp = isnotempty(tostring(InitiatedBy.app.servicePrincipalId)), InitiatorAppId = tolower(tostring(InitiatedBy.app.appId)), Target = tostring(coalesce(TargetResources[0].userPrincipalName, TargetResources[0].displayName)), TargetId = tolower(tostring(TargetResources[0].id)), TargetBlob = tostring(TargetResources)
+    )
+| where array_length(ExIds) == 0 or not(ActorId in (ExIds) or InitiatorAppId in (ExIds))
+| extend PrivRole = tostring(extract(@"(Global Administrator|Privileged Role Administrator|Privileged Authentication Administrator|Application Administrator|Cloud Application Administrator|Hybrid Identity Administrator|User Administrator|Security Administrator|Exchange Administrator|SharePoint Administrator|Authentication Administrator|Conditional Access Administrator|Intune Administrator|Helpdesk Administrator|Directory Synchronization Accounts)", 1, TargetBlob))
+| extend Class = case(
+    Operation has "credentials" or Operation has "Certificates and secrets", "Credential added to application or service principal",
+    TargetBlob has "FederatedIdentityCredentials" and Operation has "Update application", "Federated credential change",
+    Operation has "PIM activation", "Role activation through PIM",
+    Operation has "outside of PIM", "Role assignment outside PIM (permanent)",
+    Operation has "PIM", "Role assignment through PIM",
+    Operation has "member to role", "Directory role assignment not through PIM",
+    Operation has "app role assignment", "App role assignment",
+    Operation has "delegated permission grant" or Operation has "Consent to application", "Consent or permission grant",
+    Operation has "owner", "Owner added",
+    Operation has "Invite external user", "Guest invited",
+    Operation has "Add user", "User created",
+    Operation has "Add service principal" or Operation has "Add application", "Application or service principal created",
+    Operation has "federation" or Operation has "domain authentication", "Domain federation change",
+    "Other")
+| extend SelfAction = isnotempty(ActorId) and (ActorId == TargetId or (ActorIsApp and indexof(tolower(TargetBlob), ActorId) >= 0))
+| extend IsRoleGrant = Class startswith "Role assignment" or Class startswith "Directory role assignment"
+| extend VendorApp = array_length(VendorAppIds) > 0 and isnotempty(InitiatorAppId) and InitiatorAppId in (VendorAppIds)
+| extend ConsentScopes = iff(Class startswith "Consent", set_intersect(coalesce(extract_all(@"([a-z0-9_]+(?:\.[a-z0-9_]+)+|full_access_as_app)", tolower(TargetBlob)), dynamic([])), ConsentRiskScopes), dynamic([]))
+| extend DirectoryWriteScopes = set_intersect(ConsentScopes, DirectoryWritePermissions)
+| extend Flag = case(
+    VendorApp and Class in ("Credential added to application or service principal", "Directory role assignment not through PIM", "Role assignment through PIM", "Role assignment outside PIM (permanent)", "App role assignment", "Owner added"), iff(SelfAction, "Third-party application changed its own roles or credentials", "Third-party application changed roles, credentials or owners"),
+    PrivRole == "Global Administrator" and (Class startswith "Role assignment outside" or Class startswith "Directory role assignment") and Operation !has "eligible", "Permanent Global Administrator outside PIM",
+    SelfAction and (Class startswith "Role assignment" or Class startswith "Directory role assignment"), "Identity assigned a role to itself",
+    SelfAction and Class startswith "Credential", "Identity added a credential to itself",
+    ActorIsApp and IsRoleGrant, strcat("Role assigned by an application", iff(isnotempty(PrivRole), strcat(": ", PrivRole), "")),
+    Class == "App role assignment" and array_length(DirectoryWritePermissions) > 0 and TargetBlob has_any (DirectoryWritePermissions), "High-privilege application permission granted",
+    Class startswith "Domain federation", "Federation trust changed",
+    Class startswith "Consent" and array_length(ConsentScopes) > 0, "Consent with high-privilege scopes",
+    isnotempty(PrivRole) and Class !startswith "Role activation", strcat("Privileged role: ", PrivRole),
+    "")
+| extend Suspect = (HasIPs and (tolower(ActorIp) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ActorIp, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ActorIp, SuspectV6), false))))) or (HasAccounts and (tolower(Actor) in (SuspectAccounts) or ActorId in (SuspectAccounts))) or (HasAppIds and (ActorId in (SuspectAppIds) or InitiatorAppId in (SuspectAppIds) or TargetId in (SuspectAppIds)))
+| project ["Event (UTC)"] = format_datetime(TimeGenerated, "yyyy-MM-dd HH:mm:ss"), Class, Flag, Operation, Result, Actor, ["Actor IP"] = ActorIp, Target, ["Matches Suspect List"] = Suspect, ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", TimeGenerated > ContainmentTime, "Yes", "No"), ["Actor Object ID"] = ActorId, ["Initiator App ID"] = InitiatorAppId, ["Target Object ID"] = TargetId, ["Scopes Granted"] = strcat_array(ConsentScopes, ", "), ["Directory Write Scopes Granted"] = strcat_array(DirectoryWriteScopes, ", "), ["Target Details"] = TargetBlob
+| extend Severity = case(Flag startswith "Third-party application changed its own" and Result =~ "success", "Critical", Flag startswith "Third-party" and Result =~ "success", "High", Flag startswith "Consent with", iff(isnotempty(["Directory Write Scopes Granted"]) and Result =~ "success", "High", "Medium"), ["Matches Suspect List"] == true or Flag startswith "Identity assigned" or Flag startswith "Identity added" or Flag startswith "Permanent" or Flag startswith "Role assigned by an application" or Flag startswith "High-privilege", "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, Flag desc, ["Event (UTC)"] asc
+| project-reorder Severity
+| extend ["Matches Suspect List"] = iff(["Matches Suspect List"] == true, "Yes", "No")
+| take 250

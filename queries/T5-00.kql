@@ -1,0 +1,122 @@
+// HUNT: T5-00 Overview
+// MITRE ATT&CK: T1078.004, T1098.003, T1562.008, T1562.007
+// PURPOSE: Counts of control-plane signals, with the time of the last matching event.
+// MIXED
+// TABLES: AzureActivity, AKSAuditAdmin, AKSAudit
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectAppIds = _arr(_i.app);
+let SuspectAccounts = _arr(_i.acct);
+let SuspectTokenIds = _arr(_i.tok);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let HasIPs = array_length(SuspectIPs) > 0;
+let HasAppIds = array_length(SuspectAppIds) > 0;
+let HasAccounts = array_length(SuspectAccounts) > 0;
+let HasTokens = array_length(SuspectTokenIds) > 0;
+union
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        AzureActivity
+        | where TimeGenerated between (_s .. _e)
+        | where ((HasIPs and (tolower(CallerIpAddress) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(CallerIpAddress, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(CallerIpAddress, SuspectV6), false))))) or (HasAccounts and tolower(Caller) in (SuspectAccounts)) or (HasAppIds and (tolower(Caller) in (SuspectAppIds) or Claims has_any (SuspectAppIds))) or (HasTokens and Claims has_any (SuspectTokenIds)))
+        | where ActivityStatusValue in~ ("Success", "Succeeded")
+        | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(CallerIpAddress))
+        | where array_length(ExIds) == 0 or not(tolower(Caller) in (ExIds))
+        | where not(IocFilter) or TimeGenerated < _s or _isIocIP(CallerIpAddress) or (array_length(IocIds) > 0 and (tolower(Caller) in (IocIds) or Claims has_any (IocIds)))
+        | project TimeGenerated
+        )
+    | summarize Count = count(), LastEvent = max(TimeGenerated)
+    | extend Metric = "Successful operations by suspect addresses, apps, accounts or tokens", Amber = tolong(0), Order = 0
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        AzureActivity
+        | where TimeGenerated between (_s .. _e)
+        | where OperationNameValue has "Microsoft.Authorization" and OperationNameValue has_any ("roleAssignments/write", "roleDefinitions/write", "elevateAccess/action")
+        | where ActivityStatusValue in~ ("Success", "Succeeded")
+        | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(CallerIpAddress))
+        | where array_length(ExIds) == 0 or not(tolower(Caller) in (ExIds))
+        | where not(IocFilter) or TimeGenerated < _s or _isIocIP(CallerIpAddress) or (array_length(IocIds) > 0 and (tolower(Caller) in (IocIds) or Claims has_any (IocIds)))
+        | project TimeGenerated
+        )
+    | summarize Count = count(), LastEvent = max(TimeGenerated)
+    | extend Metric = "Successful role assignment and role definition writes", Amber = tolong(20), Order = 1
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        AzureActivity
+        | where TimeGenerated between (_s .. _e)
+        | where OperationNameValue has "diagnosticSettings" and OperationNameValue has "delete"
+        | where ActivityStatusValue in~ ("Success", "Succeeded")
+        | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(CallerIpAddress))
+        | where array_length(ExIds) == 0 or not(tolower(Caller) in (ExIds))
+        | where not(IocFilter) or TimeGenerated < _s or _isIocIP(CallerIpAddress) or (array_length(IocIds) > 0 and (tolower(Caller) in (IocIds) or Claims has_any (IocIds)))
+        | project TimeGenerated
+        )
+    | summarize Count = count(), LastEvent = max(TimeGenerated)
+    | extend Metric = "Diagnostic setting deletions", Amber = tolong(0), Order = 2
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        AzureActivity
+        | where TimeGenerated between (_s .. _e)
+        | where OperationNameValue has_any ("networkSecurityGroups", "azureFirewalls", "firewallPolicies", "firewallRules") and OperationNameValue has_any ("write", "delete")
+        | where ActivityStatusValue in~ ("Success", "Succeeded")
+        | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(CallerIpAddress))
+        | where array_length(ExIds) == 0 or not(tolower(Caller) in (ExIds))
+        | where not(IocFilter) or TimeGenerated < _s or _isIocIP(CallerIpAddress) or (array_length(IocIds) > 0 and (tolower(Caller) in (IocIds) or Claims has_any (IocIds)))
+        | project TimeGenerated
+        )
+    | summarize Count = count(), LastEvent = max(TimeGenerated)
+    | extend Metric = "Network security group and firewall rule changes", Amber = tolong(25), Order = 3
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, AuditId:string)[]),
+        (
+        AKSAuditAdmin
+        | where TimeGenerated between (_s .. _e)
+        | where Verb == "create" and tostring(ObjectRef.resource) in ("pods", "deployments", "daemonsets", "statefulsets", "replicasets", "jobs", "cronjobs") and tostring(RequestObject) has "hostPath"
+        | where not(isnotempty(@"{KubeSystemIdentities}") and tostring(User.username) matches regex @"{KubeSystemIdentities}")
+        | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(tostring(SourceIps[0])))
+        | where array_length(ExIds) == 0 or not(tolower(tostring(User.username)) in (ExIds))
+        | where not(IocFilter) or TimeGenerated < _s or _isIocIP(tostring(SourceIps[0])) or (array_length(IocIds) > 0 and (tolower(tostring(User.username)) in (IocIds)))
+        | project TimeGenerated, AuditId
+        ),
+        (
+        AKSAudit
+        | where TimeGenerated between (_s .. _e)
+        | where Verb == "create" and tostring(ObjectRef.resource) in ("pods", "deployments", "daemonsets", "statefulsets", "replicasets", "jobs", "cronjobs") and tostring(RequestObject) has "hostPath"
+        | where not(isnotempty(@"{KubeSystemIdentities}") and tostring(User.username) matches regex @"{KubeSystemIdentities}")
+        | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(tostring(SourceIps[0])))
+        | where array_length(ExIds) == 0 or not(tolower(tostring(User.username)) in (ExIds))
+        | where not(IocFilter) or TimeGenerated < _s or _isIocIP(tostring(SourceIps[0])) or (array_length(IocIds) > 0 and (tolower(tostring(User.username)) in (IocIds)))
+        | project TimeGenerated, AuditId
+        )
+    | summarize TimeGenerated = max(TimeGenerated) by AuditId
+    | summarize Count = count(), LastEvent = max(TimeGenerated)
+    | extend Metric = "Kubernetes pods and workloads created with a host path volume by non-system identities", Amber = tolong(0), Order = 4
+    )
+| extend Level = case(Count == 0, 0, Count <= Amber, 1, 2), LastEventText = iff(isnull(LastEvent), "No event in range", strcat("Last event ", format_datetime(LastEvent, "yyyy-MM-dd HH:mm:ss"), " UTC"))
+| project Order, Metric, Count, Level, LastEventText
+| sort by Order asc

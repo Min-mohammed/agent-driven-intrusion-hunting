@@ -1,0 +1,73 @@
+// HUNT: T10-02 Agent runtimes, local model servers and browser automation on hosts
+// MITRE ATT&CK: T1059, T1072, T1185
+// PURPOSE: Process command lines that start an agent runtime, a Model Context Protocol server or client, a local model server, a headless or remotely driven browser, model gateway software, or that carry model backend settings published for this tooling.
+// FINGERPRINT
+// TABLES: DeviceProcessEvents, SecurityEvent, Event, Syslog
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let WebWorkerProcesses = _lst(tolower("{WebWorkerProcesses:escapejson}"));
+let WebServiceAccounts = _lst("{WebServiceAccounts:escapejson}");
+let ApprovedAiHosts = _lst(tolower("{ApprovedAiHosts:escapejson}"));
+let AgentRuntimeMarkers = _lst("{AgentRuntimeMarkers:escapejson}");
+let AgentGatewayMarkers = _lst("{AgentGatewayMarkers:escapejson}");
+let ModelBackendSettings = _lst("{ModelBackendSettings:escapejson}");
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, pSrc:string, pHost:string, pUser:string, pParent:string, pGrand:string, pParentCmd:string, pImage:string, pPath:string, pCmd:string, pHash:string)[]),
+    (
+    DeviceProcessEvents
+    | where TimeGenerated between (_s .. _e)
+    | where ProcessCommandLine has_any (AgentRuntimeMarkers) or ProcessCommandLine has_any (ModelBackendSettings) or ProcessCommandLine has_any (AgentGatewayMarkers) or FolderPath has_any (AgentRuntimeMarkers) or FolderPath has_any (ModelBackendSettings) or FolderPath has_any (AgentGatewayMarkers) or FileName has_any (AgentRuntimeMarkers) or FileName has_any (ModelBackendSettings) or FileName has_any (AgentGatewayMarkers) or InitiatingProcessFileName has_any (AgentRuntimeMarkers) or InitiatingProcessFileName has_any (ModelBackendSettings) or InitiatingProcessFileName has_any (AgentGatewayMarkers) or InitiatingProcessParentFileName has_any (AgentRuntimeMarkers) or InitiatingProcessParentFileName has_any (ModelBackendSettings) or InitiatingProcessParentFileName has_any (AgentGatewayMarkers)
+    | extend pSrc = "Defender for Endpoint", pHost = DeviceName, pUser = strcat(AccountDomain, @"\", AccountName), pParent = tolower(InitiatingProcessFileName), pGrand = tolower(InitiatingProcessParentFileName), pParentCmd = InitiatingProcessCommandLine, pImage = tolower(FileName), pPath = FolderPath, pCmd = ProcessCommandLine, pHash = SHA256
+    | where pCmd has_any (AgentRuntimeMarkers) or pImage has_any (AgentRuntimeMarkers) or pCmd has_any (ModelBackendSettings) or pCmd has_any (AgentGatewayMarkers) or pImage has_any (AgentGatewayMarkers)
+    | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+    ),
+    (
+    SecurityEvent
+    | where TimeGenerated between (_s .. _e)
+    | where EventID == 4688
+    | where CommandLine has_any (AgentRuntimeMarkers) or CommandLine has_any (ModelBackendSettings) or CommandLine has_any (AgentGatewayMarkers) or NewProcessName has_any (AgentRuntimeMarkers) or NewProcessName has_any (ModelBackendSettings) or NewProcessName has_any (AgentGatewayMarkers) or ParentProcessName has_any (AgentRuntimeMarkers) or ParentProcessName has_any (ModelBackendSettings) or ParentProcessName has_any (AgentGatewayMarkers)
+    | extend pSrc = "Security event 4688", pHost = Computer, pUser = Account, pParent = tolower(tostring(extract(@"([^\\/]+)$", 1, ParentProcessName))), pGrand = "", pParentCmd = "", pImage = tolower(tostring(extract(@"([^\\/]+)$", 1, NewProcessName))), pPath = NewProcessName, pCmd = CommandLine, pHash = ""
+    | where pCmd has_any (AgentRuntimeMarkers) or pImage has_any (AgentRuntimeMarkers) or pCmd has_any (ModelBackendSettings) or pCmd has_any (AgentGatewayMarkers) or pImage has_any (AgentGatewayMarkers)
+    | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+    ),
+    (
+    Event
+    | where TimeGenerated between (_s .. _e)
+    | where Source == "Microsoft-Windows-Sysmon" and EventID == 1
+    | where EventData has_any (AgentRuntimeMarkers) or EventData has_any (ModelBackendSettings) or EventData has_any (AgentGatewayMarkers)
+    | extend pSrc = "Sysmon event 1", pHost = Computer, pUser = tostring(extract(@"<Data Name=""User"">([^<]*)</Data>", 1, EventData)), pPath = tostring(extract(@"<Data Name=""Image"">([^<]*)</Data>", 1, EventData)), pCmd = tostring(extract(@"<Data Name=""CommandLine"">([^<]*)</Data>", 1, EventData)), pParentPath = tostring(extract(@"<Data Name=""ParentImage"">([^<]*)</Data>", 1, EventData)), pParentCmd = tostring(extract(@"<Data Name=""ParentCommandLine"">([^<]*)</Data>", 1, EventData)), pHash = tostring(extract(@"SHA256=([0-9A-Fa-f]+)", 1, EventData))
+    | extend pParent = tolower(tostring(extract(@"([^\\/]+)$", 1, pParentPath))), pGrand = "", pImage = tolower(tostring(extract(@"([^\\/]+)$", 1, pPath)))
+    | where pCmd has_any (AgentRuntimeMarkers) or pImage has_any (AgentRuntimeMarkers) or pCmd has_any (ModelBackendSettings) or pCmd has_any (AgentGatewayMarkers) or pImage has_any (AgentGatewayMarkers)
+    | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+    ),
+    (
+    Syslog
+    | where TimeGenerated between (_s .. _e)
+    | where SyslogMessage has "type=SYSCALL" and SyslogMessage has_any ("syscall=59", "SYSCALL=execve")
+    | where SyslogMessage has_any (AgentRuntimeMarkers) or SyslogMessage has_any (ModelBackendSettings) or SyslogMessage has_any (AgentGatewayMarkers)
+    | extend pSrc = "Linux audit SYSCALL execve", pHost = Computer, pUser = coalesce(tostring(extract(@" UID=""([^""]+)""", 1, SyslogMessage)), tostring(extract(@" uid=(\d+)", 1, SyslogMessage))), pParent = "", pGrand = "", pParentCmd = strcat("ppid=", tostring(extract(@" ppid=(\d+)", 1, SyslogMessage))), pImage = tolower(tostring(extract(@" comm=""([^""]+)""", 1, SyslogMessage))), pPath = tostring(extract(@" exe=""([^""]+)""", 1, SyslogMessage)), pCmd = "", pHash = ""
+    | where pCmd has_any (AgentRuntimeMarkers) or pImage has_any (AgentRuntimeMarkers) or pCmd has_any (ModelBackendSettings) or pCmd has_any (AgentGatewayMarkers) or pImage has_any (AgentGatewayMarkers)
+    | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+    ),
+    (
+    Syslog
+    | where TimeGenerated between (_s .. _e)
+    | where SyslogMessage has "type=EXECVE"
+    | where SyslogMessage has_any (AgentRuntimeMarkers) or SyslogMessage has_any (ModelBackendSettings) or SyslogMessage has_any (AgentGatewayMarkers)
+    | extend pSrc = "Linux audit EXECVE", pHost = Computer, pUser = "", pParent = "", pGrand = "", pParentCmd = "", pPath = tostring(extract(@" a0=""?([^"" ]+)", 1, SyslogMessage)), pCmd = tostring(extract(@"(a0=.*)$", 1, SyslogMessage)), pHash = ""
+    | extend pImage = tolower(tostring(extract(@"([^/]+)$", 1, pPath)))
+    | where pCmd has_any (AgentRuntimeMarkers) or pImage has_any (AgentRuntimeMarkers) or pCmd has_any (ModelBackendSettings) or pCmd has_any (AgentGatewayMarkers) or pImage has_any (AgentGatewayMarkers)
+    | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+    )
+| project TimeGenerated, LogSource = tostring(pSrc), Host = tostring(pHost), Account = tostring(pUser), Parent = tostring(pParent), GrandParent = tostring(pGrand), ParentCmd = tostring(pParentCmd), Image = tostring(pImage), ImagePath = tostring(pPath), Cmd = tostring(pCmd), Sha256 = tostring(pHash)
+| where not(tolower(Host) has_any (ApprovedAiHosts))
+| extend Lineage = case(Parent in (WebWorkerProcesses) or GrandParent in (WebWorkerProcesses), "Started under a web worker", Account has_any (WebServiceAccounts) or Account has "SYSTEM", "Service or system account", "User session")
+| extend Match = case(Cmd has_any (ModelBackendSettings), "Published model backend settings", Cmd has_any (AgentGatewayMarkers) or Image has_any (AgentGatewayMarkers), "Model gateway software", "Agent runtime or browser automation")
+| summarize Executions = count(), Commands = make_set(substring(Cmd, 0, 300), 8), Parents = make_set(Parent, 5), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Host, Account, Image, Lineage, LogSource, Match
+| project Host, Account, Process = Image, Match, Lineage, ["Log Source"] = LogSource, Executions, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["Parent Processes"] = strcat_array(Parents, ", "), ["First 8 Commands"] = strcat_array(Commands, " || ")
+| extend Severity = case(Lineage startswith "Started under a web", "Critical", Match startswith "Published", "High", Lineage startswith "Service", iff(Match startswith "Model gateway", "Medium", "High"), Match startswith "Model gateway", "Low", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, Lineage asc, Executions desc
+| project-reorder Severity
+| take 100

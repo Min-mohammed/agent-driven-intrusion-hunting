@@ -1,0 +1,47 @@
+// HUNT: T4-16 Microsoft Graph endpoints an application did not call in the baseline
+// MITRE ATT&CK: T1526, T1087.004
+// PURPOSE: App-only Graph endpoints called in the hunt window that the same application did not call in the baseline window.
+// FINGERPRINT
+// TABLES: MicrosoftGraphActivityLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let _b = _s - coalesce(toint("{BaselineDays}"), 30) * 1d;
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let GraphNewEndpointsMin = coalesce(toint("{GraphNewEndpointsMin}"), 5);
+let G = materialize(union isfuzzy=true
+    (datatable(AppId:string, Ep:string, InRange:bool, Requests:long, Denied:long, FirstSeen:datetime, LastSeen:datetime, IPs:dynamic)[]),
+    (
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated between (_b .. _e)
+    | where isempty(UserId)
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(AppId) in (ExIds) or tolower(ServicePrincipalId) in (ExIds) or tolower(UserId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IPAddress) or (array_length(IocIds) > 0 and (tolower(AppId) in (IocIds) or tolower(ServicePrincipalId) in (IocIds) or tolower(UserId) in (IocIds)))
+    | summarize Requests = count(), Denied = countif(toint(ResponseStatusCode) in (401, 403)), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), IPs = make_set(IPAddress, 5) by AppId = tolower(tostring(AppId)), Ep = strcat(RequestMethod, " ", replace_regex(replace_regex(replace_regex(replace_regex(replace_regex(tolower(tostring(split(RequestUri, "?")[0])), @"^https?://[^/]+", ""), @"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "ID"), @"/(users|groups|sites|drives|items|messages|mailfolders|teams|chats|channels)/[^/]+", @"/\1/ID"), @"\([^)]*\)", "(ID)"), @":/.*$", ":PATH")), InRange = TimeGenerated >= _s
+    ));
+let Base = G | where not(InRange) | distinct AppId, Ep;
+let Known = Base | distinct AppId;
+G
+| where InRange
+| join kind=leftanti Base on AppId, Ep
+| join kind=inner Known on AppId
+| summarize NewEndpoints = dcount(Ep), Requests = sum(Requests), Denied = sum(Denied), FirstSeen = min(FirstSeen), LastSeen = max(LastSeen), Eps = make_set(Ep, 30), IPs = make_set(IPs, 10) by AppId
+| where NewEndpoints >= GraphNewEndpointsMin
+| project ["App ID"] = AppId, ["New Endpoints"] = NewEndpoints, Requests, ["Denied 401 403"] = Denied, ["First New Request (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last New Request (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["Source Addresses"] = strcat_array(IPs, ", "), ["First 30 New Endpoints"] = strcat_array(Eps, " | ")
+| extend Severity = case(["Denied 401 403"] > 0 and ["New Endpoints"] >= 3 * GraphNewEndpointsMin, "High", ["Denied 401 403"] > 0 or ["New Endpoints"] >= 3 * GraphNewEndpointsMin, "Medium", "Low")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["New Endpoints"] desc
+| project-reorder Severity
+| take 100

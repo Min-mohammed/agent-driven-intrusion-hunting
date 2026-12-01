@@ -1,0 +1,48 @@
+// HUNT: T10-14 Offensive agent framework artifacts, sandboxes, command wrappers and local tool servers on hosts
+// MITRE ATT&CK: T1059, T1588.002, T1610
+// PURPOSE: Hosts showing published offensive agent framework processes or run folders, container command wrappers that adjust oom_score_adj before exec, Python tool-inventory health bursts (40+ which calls/min), non-Jupyter Python listeners on port 8888, Docker worker port ranges (28000-29999), reverse shell tunnels or insecure browser flags.
+// FINGERPRINT
+// TABLES: DeviceProcessEvents, DeviceFileEvents, DeviceNetworkEvents
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let OffensiveFrameworkProcessMarkers = _lst("{OffensiveFrameworkProcessMarkers:escapejson}");
+let OffensiveFrameworkFileMarkers = _lst("{OffensiveFrameworkFileMarkers:escapejson}");
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Host:string, Signal:string, Account:string, Process:string, Detail:string)[]),
+    (
+    DeviceProcessEvents
+    | where TimeGenerated between (_s .. _e)
+    | where ProcessCommandLine has_any (OffensiveFrameworkProcessMarkers) or (ProcessCommandLine has "/proc/self/oom_score_adj" and ProcessCommandLine has "exec sh -c") or (ProcessCommandLine has "caido-cli" and ProcessCommandLine has "--allow-guests") or (ProcessCommandLine has "--disable-web-security" and ProcessCommandLine has "--allow-running-insecure-content") or ProcessCommandLine has "ngrok tcp 4444" or (ProcessCommandLine has "chisel client" and ProcessCommandLine has "4444") or (ProcessCommandLine matches regex @"python3?\s+-m\s+http\.server" and (ProcessCommandLine has "8888" or InitiatingProcessCommandLine has_any (OffensiveFrameworkProcessMarkers)))
+    | extend Signal = case(ProcessCommandLine has_any (OffensiveFrameworkProcessMarkers), "Published offensive agent process or sandbox", ProcessCommandLine has "/proc/self/oom_score_adj", "Container command wrapper adjusting oom_score_adj", ProcessCommandLine has_any ("ngrok tcp 4444", "chisel client"), "Reverse shell tunnel on default handler port 4444", ProcessCommandLine has "--disable-web-security", "Browser launched with web security disabled", ProcessCommandLine has "http.server", "Local Python HTTP file server on port 8888 or agent context", "Guest-enabled local security proxy")
+    | project TimeGenerated, Host = tostring(DeviceName), Signal, Account = tostring(AccountName), Process = tostring(FileName), Detail = substring(tostring(ProcessCommandLine), 0, 260)
+    ),
+    (
+    DeviceProcessEvents
+    | where TimeGenerated between (_s .. _e)
+    | where tolower(FileName) in ("sh", "dash", "bash") and tolower(InitiatingProcessFileName) startswith "python" and ProcessCommandLine matches regex @"^(/bin/)?(sh|dash|bash) -c which [\w.+-]+$"
+    | summarize Lookups = dcount(ProcessCommandLine), Sample = make_set(ProcessCommandLine, 6), FirstSeen = min(TimeGenerated), Account = take_any(tostring(AccountName)) by Host = tostring(DeviceName), Parent = substring(tostring(InitiatingProcessCommandLine), 0, 160), Min = bin(TimeGenerated, 1m)
+    | where Lookups >= 40
+    | project TimeGenerated = FirstSeen, Host, Signal = "Python tool-inventory health burst (40+ which calls in 1m)", Account, Process = Parent, Detail = strcat(Lookups, " tools: ", strcat_array(Sample, ", "))
+    ),
+    (
+    DeviceFileEvents
+    | where TimeGenerated between (_s .. _e)
+    | where FolderPath has_any (OffensiveFrameworkFileMarkers) or FileName has_any (OffensiveFrameworkFileMarkers)
+    | project TimeGenerated, Host = tostring(DeviceName), Signal = "Published offensive agent run folder or artifact file", Account = tostring(InitiatingProcessAccountName), Process = tostring(InitiatingProcessFileName), Detail = strcat(tostring(FolderPath), " / ", tostring(FileName))
+    ),
+    (
+    DeviceNetworkEvents
+    | where TimeGenerated between (_s .. _e)
+    | where ActionType == "ListeningConnectionCreated" and ((LocalPort == 8888 and tolower(InitiatingProcessFileName) startswith "python" and not(InitiatingProcessCommandLine has_any ("jupyter", "ipykernel", "notebook", "jupyterlab", "voila", "tensorboard"))) or (LocalPort between (28000 .. 29999) and tolower(InitiatingProcessFileName) in ("docker-proxy", "dockerd", "containerd")))
+    | summarize Ports = make_set(LocalPort, 10), Listeners = dcount(LocalPort), FirstSeen = min(TimeGenerated), Account = take_any(tostring(InitiatingProcessAccountName)), Cmd = take_any(substring(tostring(InitiatingProcessCommandLine), 0, 200)) by Host = tostring(DeviceName), Process = tostring(InitiatingProcessFileName), Kind = iff(LocalPort == 8888, "Non-Jupyter Python listener on port 8888", "Docker worker ports published in 28000-29999")
+    | where Kind startswith "Non-Jupyter" or Listeners >= 2
+    | project TimeGenerated = FirstSeen, Host, Signal = Kind, Account, Process, Detail = strcat("ports ", tostring(Ports), " ", Cmd)
+    )
+| summarize Events = count(), Accounts = make_set_if(Account, isnotempty(Account), 5), Processes = make_set_if(Process, isnotempty(Process), 6), Details = make_set(Detail, 6), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Host, Signal
+| project Host, Signal, Events, Accounts = strcat_array(Accounts, ", "), Processes = strcat_array(Processes, ", "), ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 6 Details"] = strcat_array(Details, " || ")
+| extend Severity = case(Signal startswith "Published" or Signal startswith "Container command wrapper" or Signal startswith "Reverse shell tunnel", "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, Events desc
+| project-reorder Severity
+| take 100

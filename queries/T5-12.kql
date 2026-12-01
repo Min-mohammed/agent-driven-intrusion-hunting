@@ -1,0 +1,55 @@
+// HUNT: T5-12 Azure DevOps: tokens, service connections, variable groups, pipelines, permissions and audit stream
+// MITRE ATT&CK: T1552.001, T1098, T1562.008, T1195.002
+// PURPOSE: Actors and addresses that created tokens, created or changed service connections, variable groups, pipelines or permissions, or changed the audit stream or organization policy, with the count of each.
+// FINGERPRINT
+// TABLES: AzureDevOpsAuditing
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Actor:string, ActorApp:string, IP:string, UA:string, Op:string, Project:string, Auth:string, Details:string)[]),
+    (
+    AzureDevOpsAuditing
+    | where TimeGenerated between (_s .. _e)
+    | where OperationName startswith "Token." or OperationName startswith "Library." or OperationName startswith "Pipelines." or OperationName startswith "Release.ReleasePipeline" or OperationName startswith "CheckConfiguration." or OperationName startswith "Security." or OperationName startswith "Group.UpdateGroupMembership" or OperationName startswith "Organization.Update" or OperationName startswith "AuditLog." or OperationName startswith "OrganizationPolicy." or OperationName startswith "Extension." or OperationName startswith "ServiceHooks." or OperationName == "Git.RefUpdatePoliciesBypassed"
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IpAddress))
+    | where array_length(ExIds) == 0 or not(tolower(ActorUPN) in (ExIds) or tolower(ActorClientId) in (ExIds) or tolower(ActorUserId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IpAddress) or (array_length(IocIds) > 0 and (tolower(ActorUPN) in (IocIds) or tolower(ActorClientId) in (IocIds) or tolower(ActorUserId) in (IocIds)))
+    | project TimeGenerated, Actor = tostring(coalesce(ActorUPN, ActorDisplayName)), ActorApp = iff(ActorClientId startswith "00000000-0000", "", tostring(ActorClientId)), IP = tostring(IpAddress), UA = tostring(UserAgent), Op = tostring(OperationName), Project = tostring(ProjectName), Auth = tostring(AuthenticationMechanism), Details = substring(tostring(Details), 0, 200)
+    )
+| extend Class = case(
+    Op == "Token.PatPublicDiscoveryEvent", "Token found in a public repository",
+    Op in ("Token.PatCreateEvent", "Token.PatUpdateEvent", "Token.SshCreateEvent", "Token.SshUpdateEvent"), "Token or SSH key created or changed",
+    Op == "Library.ServiceConnectionExecuted", "Service connection used",
+    Op startswith "Library.ServiceConnection", "Service connection created, changed or shared",
+    Op startswith "Library.VariableGroup", "Variable group created or changed",
+    Op startswith "Library.Agent", "Agent pool or agent changed",
+    Op startswith "Pipelines.Pipeline" or Op startswith "Release.ReleasePipeline" or Op startswith "Pipelines.OAuthConfiguration" or Op startswith "Pipelines.Resource" or Op == "Pipelines.VariablesSetAtRuntime" or Op startswith "CheckConfiguration.", "Pipeline, check or resource authorization changed",
+    Op startswith "Security." or Op startswith "Group.UpdateGroupMembership" or Op startswith "Organization.Update", "Permission, group or owner changed",
+    Op in ("AuditLog.StreamRead", "AuditLog.TestStream"), "Audit log read or downloaded",
+    Op startswith "AuditLog.Stream" or Op startswith "OrganizationPolicy.", "Audit stream or organization policy changed",
+    Op startswith "AuditLog.", "Audit log read or downloaded",
+    Op startswith "Extension." or Op startswith "ServiceHooks.", "Extension or service hook changed",
+    Op == "Git.RefUpdatePoliciesBypassed", "Branch policy bypassed",
+    "")
+| where isnotempty(Class)
+| summarize Events = count(), Tokens = countif(Class startswith "Token or"), PublicTokens = countif(Class startswith "Token found"), Connections = countif(Class startswith "Service connection created"), ConnectionUse = countif(Class == "Service connection used"), VarGroups = countif(Class startswith "Variable group"), Pipelines = countif(Class startswith "Pipeline"), Permissions = countif(Class startswith "Permission"), AuditPolicy = countif(Class startswith "Audit stream"), Kinds = dcountif(Class, Class != "Service connection used" and Class != "Audit log read or downloaded"), Projects = make_set_if(Project, isnotempty(Project), 10), UAs = make_set(UA, 3), Auths = make_set(Auth, 4), Ops = make_set(Op, 25), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Actor, ActorApp, IP
+| where Kinds > 0
+| project Actor, ["Actor Client ID"] = ActorApp, ["Source IP"] = IP, ["Kinds Of Change"] = Kinds, ["Tokens Created Or Changed"] = Tokens, ["Tokens Found In Public"] = PublicTokens, ["Service Connections Changed"] = Connections, ["Service Connections Used"] = ConnectionUse, ["Variable Groups Changed"] = VarGroups, ["Pipeline Changes"] = Pipelines, ["Permission Changes"] = Permissions, ["Audit Stream Or Policy Changes"] = AuditPolicy, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), Projects = strcat_array(Projects, ", "), Authentication = strcat_array(Auths, ", "), ["User Agents"] = strcat_array(UAs, " | "), ["First 25 Operations"] = strcat_array(Ops, ", ")
+| extend Severity = case(["Tokens Found In Public"] > 0 or ["Audit Stream Or Policy Changes"] > 0, "High", ["Tokens Created Or Changed"] > 0 and (["Service Connections Changed"] + ["Variable Groups Changed"] + ["Pipeline Changes"] + ["Permission Changes"]) > 0, "High", ["Kinds Of Change"] >= 4, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Kinds Of Change"] desc, ["Tokens Created Or Changed"] desc
+| project-reorder Severity
+| take 200

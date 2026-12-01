@@ -1,0 +1,50 @@
+// HUNT: T4-03 Token requests for several resources by one application within 15 minutes
+// MITRE ATT&CK: T1078.004, T1526, T1528
+// PURPOSE: Applications that obtained tokens for more distinct resources in a 15-minute window than in any 15-minute window of the baseline.
+// FINGERPRINT
+// TABLES: AADServicePrincipalSignInLogs, AADManagedIdentitySignInLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let _b = _s - coalesce(toint("{BaselineDays}"), 30) * 1d;
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let TokenFanoutMinResources = coalesce(toint("{TokenFanoutMinResources}"), 3);
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Kind:string, AppId:string, Name:string, SpId:string, IP:string, ResultType:string, Resource:string, KeyId:string, CredType:string, TokenId:string, Location:string, UserAgent:string)[]),
+    (
+    AADServicePrincipalSignInLogs
+    | where TimeGenerated between (_b .. _e)
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(AppId) in (ExIds) or tolower(ServicePrincipalId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IPAddress) or (array_length(IocIds) > 0 and (tolower(AppId) in (IocIds) or tolower(ServicePrincipalId) in (IocIds)))
+    | project TimeGenerated, Kind = "Service principal", AppId = tolower(tostring(AppId)), Name = tostring(ServicePrincipalName), SpId = tolower(tostring(ServicePrincipalId)), IP = tostring(IPAddress), ResultType = tostring(ResultType), Resource = tostring(ResourceDisplayName), KeyId = tolower(tostring(ServicePrincipalCredentialKeyId)), CredType = tostring(ClientCredentialType), TokenId = tostring(UniqueTokenIdentifier), Location = tostring(Location), UserAgent = tostring(column_ifexists("UserAgent", ""))
+    ),
+    (
+    AADManagedIdentitySignInLogs
+    | where TimeGenerated between (_b .. _e)
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(AppId) in (ExIds) or tolower(ServicePrincipalId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IPAddress) or (array_length(IocIds) > 0 and (tolower(AppId) in (IocIds) or tolower(ServicePrincipalId) in (IocIds)))
+    | project TimeGenerated, Kind = "Managed identity", AppId = tolower(tostring(AppId)), Name = tostring(ServicePrincipalName), SpId = tolower(tostring(ServicePrincipalId)), IP = tostring(IPAddress), ResultType = tostring(ResultType), Resource = tostring(ResourceDisplayName), KeyId = tolower(tostring(ServicePrincipalCredentialKeyId)), CredType = tostring(ClientCredentialType), TokenId = tostring(UniqueTokenIdentifier), Location = tostring(Location), UserAgent = tostring(column_ifexists("UserAgent", ""))
+    )
+| where ResultType == "0"
+| summarize Resources = dcount(Resource), ResourceSet = make_set(Resource, 15), IPs = make_set(IP, 5), SignIns = count() by Kind, AppId, Name, InRange = TimeGenerated >= _s, Window = bin(TimeGenerated, 15m)
+| summarize BaselinePeak = maxif(Resources, not(InRange)), RangePeak = maxif(Resources, InRange), WindowsOverThreshold = countif(InRange and Resources >= TokenFanoutMinResources), ResourceSet = make_set_if(ResourceSet, InRange and Resources >= TokenFanoutMinResources, 10), IPs = make_set_if(IPs, InRange and Resources >= TokenFanoutMinResources, 10), FirstSeen = minif(Window, InRange and Resources >= TokenFanoutMinResources), LastSeen = maxif(Window, InRange and Resources >= TokenFanoutMinResources) by Kind, AppId, Name
+| where RangePeak >= TokenFanoutMinResources and RangePeak > coalesce(BaselinePeak, 0)
+| project Kind, ["Service Principal"] = Name, ["App ID"] = AppId, ["Peak Resources In 15 Min"] = RangePeak, ["Baseline Peak"] = iff(isnull(BaselinePeak), "No baseline", tostring(BaselinePeak)), ["Windows Over Threshold"] = WindowsOverThreshold, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["Resource Sets"] = tostring(ResourceSet), ["Addresses"] = tostring(IPs)
+| extend Severity = iff(["Peak Resources In 15 Min"] >= 2 * TokenFanoutMinResources, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Peak Resources In 15 Min"] desc
+| project-reorder Severity
+| take 100

@@ -1,0 +1,151 @@
+// HUNT: T10-00 Overview
+// MITRE ATT&CK: T1071.001, T1059, T1552, T1078.004
+// PURPOSE: Counts of agent and model endpoint signals, with the time of the last matching event.
+// FINGERPRINT
+// TABLES: DeviceNetworkEvents, CommonSecurityLog, DnsEvents, ASimDnsActivityLogs, AZFWApplicationRule, DeviceProcessEvents, SecurityEvent, Event, Syslog, AzureActivity, AADServicePrincipalSignInLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let LlmApiDomains = _lst("{LlmApiDomains:escapejson}");
+let ApprovedAiHosts = _lst(tolower("{ApprovedAiHosts:escapejson}"));
+let AgentRuntimeMarkers = _lst("{AgentRuntimeMarkers:escapejson}");
+let AgentGatewayMarkers = _lst("{AgentGatewayMarkers:escapejson}");
+let ModelBackendSettings = _lst("{ModelBackendSettings:escapejson}");
+union
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, Host:string, Evidence:string, Process:string, Destination:string, Detail:string)[]),
+        (
+        DeviceNetworkEvents
+        | where TimeGenerated between (_s .. _e)
+        | where RemoteUrl has_any (LlmApiDomains)
+        | project TimeGenerated, Host = tolower(tostring(DeviceName)), Evidence = "Endpoint network connection", Process = tolower(tostring(InitiatingProcessFileName)), Destination = tostring(RemoteUrl), Detail = substring(tostring(InitiatingProcessCommandLine), 0, 300)
+        ),
+        (
+        CommonSecurityLog
+        | where TimeGenerated between (_s .. _e)
+        | where DestinationHostName has_any (LlmApiDomains) or RequestURL has_any (LlmApiDomains)
+        | project TimeGenerated, Host = tolower(tostring(SourceIP)), Evidence = strcat("Proxy or firewall: ", DeviceVendor, " ", DeviceProduct), Process = tolower(tostring(RequestClientApplication)), Destination = tostring(coalesce(DestinationHostName, RequestURL)), Detail = ""
+        ),
+        (
+        DnsEvents
+        | where TimeGenerated between (_s .. _e)
+        | where Name has_any (LlmApiDomains)
+        | project TimeGenerated, Host = tolower(tostring(ClientIP)), Evidence = "DNS query (DnsEvents)", Process = "", Destination = tostring(Name), Detail = ""
+        ),
+        (
+        ASimDnsActivityLogs
+        | where TimeGenerated between (_s .. _e)
+        | where DnsQuery has_any (LlmApiDomains)
+        | project TimeGenerated, Host = tolower(tostring(coalesce(SrcHostname, SrcIpAddr))), Evidence = "DNS query (ASIM)", Process = tolower(tostring(SrcProcessName)), Destination = tostring(DnsQuery), Detail = ""
+        ),
+        (
+        AZFWApplicationRule
+        | where TimeGenerated between (_s .. _e)
+        | where Fqdn has_any (LlmApiDomains)
+        | project TimeGenerated, Host = tolower(tostring(SourceIp)), Evidence = strcat("Azure Firewall application rule: ", Action), Process = "", Destination = tostring(Fqdn), Detail = ""
+        )
+    | where not(tolower(Host) in (ApprovedAiHosts))
+    | summarize Count = count(), LastEvent = max(TimeGenerated)
+    | extend Metric = "Connections and queries to public model endpoints from hosts not listed as approved", Amber = tolong(500), Order = 0
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, pSrc:string, pHost:string, pUser:string, pParent:string, pGrand:string, pParentCmd:string, pImage:string, pPath:string, pCmd:string, pHash:string)[]),
+        (
+        DeviceProcessEvents
+        | where TimeGenerated between (_s .. _e)
+        | where ProcessCommandLine has_any (AgentRuntimeMarkers) or ProcessCommandLine has_any (ModelBackendSettings) or ProcessCommandLine has_any (AgentGatewayMarkers) or FolderPath has_any (AgentRuntimeMarkers) or FolderPath has_any (ModelBackendSettings) or FolderPath has_any (AgentGatewayMarkers) or FileName has_any (AgentRuntimeMarkers) or FileName has_any (ModelBackendSettings) or FileName has_any (AgentGatewayMarkers) or InitiatingProcessFileName has_any (AgentRuntimeMarkers) or InitiatingProcessFileName has_any (ModelBackendSettings) or InitiatingProcessFileName has_any (AgentGatewayMarkers) or InitiatingProcessParentFileName has_any (AgentRuntimeMarkers) or InitiatingProcessParentFileName has_any (ModelBackendSettings) or InitiatingProcessParentFileName has_any (AgentGatewayMarkers)
+        | extend pSrc = "Defender for Endpoint", pHost = DeviceName, pUser = strcat(AccountDomain, @"\", AccountName), pParent = tolower(InitiatingProcessFileName), pGrand = tolower(InitiatingProcessParentFileName), pParentCmd = InitiatingProcessCommandLine, pImage = tolower(FileName), pPath = FolderPath, pCmd = ProcessCommandLine, pHash = SHA256
+        | where pCmd has_any (AgentRuntimeMarkers) or pImage has_any (AgentRuntimeMarkers) or pCmd has_any (ModelBackendSettings) or pCmd has_any (AgentGatewayMarkers) or pImage has_any (AgentGatewayMarkers)
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        SecurityEvent
+        | where TimeGenerated between (_s .. _e)
+        | where EventID == 4688
+        | where CommandLine has_any (AgentRuntimeMarkers) or CommandLine has_any (ModelBackendSettings) or CommandLine has_any (AgentGatewayMarkers) or NewProcessName has_any (AgentRuntimeMarkers) or NewProcessName has_any (ModelBackendSettings) or NewProcessName has_any (AgentGatewayMarkers) or ParentProcessName has_any (AgentRuntimeMarkers) or ParentProcessName has_any (ModelBackendSettings) or ParentProcessName has_any (AgentGatewayMarkers)
+        | extend pSrc = "Security event 4688", pHost = Computer, pUser = Account, pParent = tolower(tostring(extract(@"([^\\/]+)$", 1, ParentProcessName))), pGrand = "", pParentCmd = "", pImage = tolower(tostring(extract(@"([^\\/]+)$", 1, NewProcessName))), pPath = NewProcessName, pCmd = CommandLine, pHash = ""
+        | where pCmd has_any (AgentRuntimeMarkers) or pImage has_any (AgentRuntimeMarkers) or pCmd has_any (ModelBackendSettings) or pCmd has_any (AgentGatewayMarkers) or pImage has_any (AgentGatewayMarkers)
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        Event
+        | where TimeGenerated between (_s .. _e)
+        | where Source == "Microsoft-Windows-Sysmon" and EventID == 1
+        | where EventData has_any (AgentRuntimeMarkers) or EventData has_any (ModelBackendSettings) or EventData has_any (AgentGatewayMarkers)
+        | extend pSrc = "Sysmon event 1", pHost = Computer, pUser = tostring(extract(@"<Data Name=""User"">([^<]*)</Data>", 1, EventData)), pPath = tostring(extract(@"<Data Name=""Image"">([^<]*)</Data>", 1, EventData)), pCmd = tostring(extract(@"<Data Name=""CommandLine"">([^<]*)</Data>", 1, EventData)), pParentPath = tostring(extract(@"<Data Name=""ParentImage"">([^<]*)</Data>", 1, EventData)), pParentCmd = tostring(extract(@"<Data Name=""ParentCommandLine"">([^<]*)</Data>", 1, EventData)), pHash = tostring(extract(@"SHA256=([0-9A-Fa-f]+)", 1, EventData))
+        | extend pParent = tolower(tostring(extract(@"([^\\/]+)$", 1, pParentPath))), pGrand = "", pImage = tolower(tostring(extract(@"([^\\/]+)$", 1, pPath)))
+        | where pCmd has_any (AgentRuntimeMarkers) or pImage has_any (AgentRuntimeMarkers) or pCmd has_any (ModelBackendSettings) or pCmd has_any (AgentGatewayMarkers) or pImage has_any (AgentGatewayMarkers)
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        Syslog
+        | where TimeGenerated between (_s .. _e)
+        | where SyslogMessage has "type=SYSCALL" and SyslogMessage has_any ("syscall=59", "SYSCALL=execve")
+        | where SyslogMessage has_any (AgentRuntimeMarkers) or SyslogMessage has_any (ModelBackendSettings) or SyslogMessage has_any (AgentGatewayMarkers)
+        | extend pSrc = "Linux audit SYSCALL execve", pHost = Computer, pUser = coalesce(tostring(extract(@" UID=""([^""]+)""", 1, SyslogMessage)), tostring(extract(@" uid=(\d+)", 1, SyslogMessage))), pParent = "", pGrand = "", pParentCmd = strcat("ppid=", tostring(extract(@" ppid=(\d+)", 1, SyslogMessage))), pImage = tolower(tostring(extract(@" comm=""([^""]+)""", 1, SyslogMessage))), pPath = tostring(extract(@" exe=""([^""]+)""", 1, SyslogMessage)), pCmd = "", pHash = ""
+        | where pCmd has_any (AgentRuntimeMarkers) or pImage has_any (AgentRuntimeMarkers) or pCmd has_any (ModelBackendSettings) or pCmd has_any (AgentGatewayMarkers) or pImage has_any (AgentGatewayMarkers)
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        Syslog
+        | where TimeGenerated between (_s .. _e)
+        | where SyslogMessage has "type=EXECVE"
+        | where SyslogMessage has_any (AgentRuntimeMarkers) or SyslogMessage has_any (ModelBackendSettings) or SyslogMessage has_any (AgentGatewayMarkers)
+        | extend pSrc = "Linux audit EXECVE", pHost = Computer, pUser = "", pParent = "", pGrand = "", pParentCmd = "", pPath = tostring(extract(@" a0=""?([^"" ]+)", 1, SyslogMessage)), pCmd = tostring(extract(@"(a0=.*)$", 1, SyslogMessage)), pHash = ""
+        | extend pImage = tolower(tostring(extract(@"([^/]+)$", 1, pPath)))
+        | where pCmd has_any (AgentRuntimeMarkers) or pImage has_any (AgentRuntimeMarkers) or pCmd has_any (ModelBackendSettings) or pCmd has_any (AgentGatewayMarkers) or pImage has_any (AgentGatewayMarkers)
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        )
+    | project TimeGenerated, LogSource = tostring(pSrc), Host = tostring(pHost), Account = tostring(pUser), Parent = tostring(pParent), GrandParent = tostring(pGrand), ParentCmd = tostring(pParentCmd), Image = tostring(pImage), ImagePath = tostring(pPath), Cmd = tostring(pCmd), Sha256 = tostring(pHash)
+    | summarize Count = count(), LastEvent = max(TimeGenerated)
+    | extend Metric = "Agent runtime, model server and browser automation command lines", Amber = tolong(50), Order = 1
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        AzureActivity
+        | where TimeGenerated between (_s .. _e)
+        | where OperationNameValue has_any ("Microsoft.CognitiveServices", "Microsoft.MachineLearningServices") and OperationNameValue has_any ("listKeys", "regenerateKey", "deployments/write", "deployments/delete", "accounts/write", "listsecrets", "raiPolicies", "connections/write", "onlineEndpoints", "listConnectionStrings")
+        | where ActivityStatusValue in~ ("Success", "Succeeded")
+        | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(CallerIpAddress))
+        | where array_length(ExIds) == 0 or not(tolower(Caller) in (ExIds))
+        | where not(IocFilter) or TimeGenerated < _s or _isIocIP(CallerIpAddress) or (array_length(IocIds) > 0 and (tolower(Caller) in (IocIds) or Claims has_any (IocIds)))
+        | project TimeGenerated
+        )
+    | summarize Count = count(), LastEvent = max(TimeGenerated)
+    | extend Metric = "Successful key and deployment operations on AI services", Amber = tolong(25), Order = 2
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        AADServicePrincipalSignInLogs
+        | where TimeGenerated between (_s .. _e)
+        | where strlen(tostring(Agent)) > 2
+        | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+        | where array_length(ExIds) == 0 or not(tolower(AppId) in (ExIds) or tolower(ServicePrincipalId) in (ExIds))
+        | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IPAddress) or (array_length(IocIds) > 0 and (tolower(AppId) in (IocIds) or tolower(ServicePrincipalId) in (IocIds)))
+        | project TimeGenerated
+        )
+    | summarize Count = count(), LastEvent = max(TimeGenerated)
+    | extend Metric = "Workload sign-ins carrying agent identity details", Amber = tolong(1000000), Order = 3
+    )
+| extend Level = case(Count == 0, 0, Count <= Amber, 1, 2), LastEventText = iff(isnull(LastEvent), "No event in range", strcat("Last event ", format_datetime(LastEvent, "yyyy-MM-dd HH:mm:ss"), " UTC"))
+| project Order, Metric, Count, Level, LastEventText
+| sort by Order asc

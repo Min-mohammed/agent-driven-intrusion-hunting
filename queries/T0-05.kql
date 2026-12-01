@@ -1,0 +1,66 @@
+// HUNT: T0-05 Resources that sent diagnostic logs to this workspace in range
+// MITRE ATT&CK: TA0005
+// PURPOSE: Each resource that emitted resource logs used by this workbook, with the categories seen and first and last event.
+// COVERAGE
+// TABLES: AzureDiagnostics, AZKVAuditLogs, StorageBlobLogs, StorageFileLogs, AppServiceHTTPLogs, AppServiceConsoleLogs, AppServiceAuditLogs, AGWAccessLogs, ADFPipelineRun, ADFActivityRun
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, ResourceId:string, Category:string)[]),
+    (
+    AzureDiagnostics
+    | where TimeGenerated between (_s .. _e)
+    | where ResourceProvider in~ ("MICROSOFT.KEYVAULT", "MICROSOFT.CDN", "MICROSOFT.NETWORK", "MICROSOFT.COGNITIVESERVICES")
+    | project TimeGenerated, ResourceId = tolower(tostring(_ResourceId)), Category = strcat("AzureDiagnostics: ", Category)
+    ),
+    (
+    AZKVAuditLogs
+    | where TimeGenerated between (_s .. _e)
+    | project TimeGenerated, ResourceId = tolower(tostring(_ResourceId)), Category = "AZKVAuditLogs"
+    ),
+    (
+    StorageBlobLogs
+    | where TimeGenerated between (_s .. _e)
+    | project TimeGenerated, ResourceId = tolower(tostring(_ResourceId)), Category = strcat("StorageBlobLogs: ", Category)
+    ),
+    (
+    StorageFileLogs
+    | where TimeGenerated between (_s .. _e)
+    | project TimeGenerated, ResourceId = tolower(tostring(_ResourceId)), Category = strcat("StorageFileLogs: ", Category)
+    ),
+    (
+    AppServiceHTTPLogs
+    | where TimeGenerated between (_s .. _e)
+    | project TimeGenerated, ResourceId = tolower(tostring(_ResourceId)), Category = "AppServiceHTTPLogs"
+    ),
+    (
+    AppServiceConsoleLogs
+    | where TimeGenerated between (_s .. _e)
+    | project TimeGenerated, ResourceId = tolower(tostring(_ResourceId)), Category = "AppServiceConsoleLogs"
+    ),
+    (
+    AppServiceAuditLogs
+    | where TimeGenerated between (_s .. _e)
+    | project TimeGenerated, ResourceId = tolower(tostring(_ResourceId)), Category = "AppServiceAuditLogs"
+    ),
+    (
+    AGWAccessLogs
+    | where TimeGenerated between (_s .. _e)
+    | project TimeGenerated, ResourceId = tolower(tostring(_ResourceId)), Category = "AGWAccessLogs"
+    ),
+    (
+    ADFPipelineRun
+    | where TimeGenerated between (_s .. _e)
+    | project TimeGenerated, ResourceId = tolower(tostring(_ResourceId)), Category = "ADFPipelineRun"
+    ),
+    (
+    ADFActivityRun
+    | where TimeGenerated between (_s .. _e)
+    | project TimeGenerated, ResourceId = tolower(tostring(_ResourceId)), Category = "ADFActivityRun"
+    )
+| summarize Rows = count(), Categories = make_set(Category, 15), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated) by ResourceId
+| extend ResourceType = strcat(tostring(split(ResourceId, "/")[6]), "/", tostring(split(ResourceId, "/")[7]))
+| extend Gap = iff(FirstEvent > _s + 1d or LastEvent < _e - 2d, "Logs do not span the whole range", "")
+| project ["Resource Type"] = ResourceType, Resource = ResourceId, Rows, ["First Event (UTC)"] = format_datetime(FirstEvent, "yyyy-MM-dd HH:mm:ss"), ["Last Event (UTC)"] = format_datetime(LastEvent, "yyyy-MM-dd HH:mm:ss"), ["Coverage Note"] = Gap, ["Categories Seen"] = strcat_array(Categories, ", ")
+| sort by ["Resource Type"] asc, Resource asc
+| take 1000

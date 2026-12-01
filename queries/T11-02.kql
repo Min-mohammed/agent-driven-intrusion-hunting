@@ -1,0 +1,60 @@
+// HUNT: T11-02 Bulk self-registration or a burst of unauthenticated identity calls from one source
+// MITRE ATT&CK: T1136.003, T1078.004
+// PURPOSE: Sources that called sign-up many times in 10 minutes on a Cognito user pool app client, with how far each got, and sources that made many unauthenticated identity pool or user pool calls in 10 minutes.
+// FINGERPRINT
+// TABLES: AWSCloudTrail
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let CognitoGuestOpsMin = coalesce(toint("{CognitoGuestOpsMin}"), 20);
+let CognitoSignUpMin = coalesce(toint("{CognitoSignUpMin}"), 5);
+let C = materialize(union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Identity:string, IP:string, UA:string, Src:string, Name:string, Err:string, Req:string, Account:string, EventId:string, IdType:string)[]),
+    (
+    AWSCloudTrail
+    | where TimeGenerated between (_s .. _e)
+    | where EventSource in ("cognito-idp.amazonaws.com", "cognito-identity.amazonaws.com")
+    | where EventName in ("SignUp", "ConfirmSignUp", "InitiateAuth", "GetId", "GetCredentialsForIdentity", "GetOpenIdToken", "ForgotPassword", "ResendConfirmationCode")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(SourceIpAddress))
+    | where array_length(ExIds) == 0 or not(tolower(UserIdentityArn) in (ExIds) or tolower(UserIdentityUserName) in (ExIds) or tolower(UserIdentityAccessKeyId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(SourceIpAddress) or (array_length(IocIds) > 0 and (tolower(UserIdentityArn) in (IocIds) or tolower(UserIdentityUserName) in (IocIds) or tolower(UserIdentityAccessKeyId) in (IocIds)))
+    | project TimeGenerated, Identity = tostring(UserIdentityArn), IP = tostring(SourceIpAddress), UA = tostring(UserAgent), Src = tostring(EventSource), Name = tostring(EventName), Err = tostring(ErrorCode), Req = tostring(RequestParameters), Account = tostring(RecipientAccountId), EventId = tostring(AwsEventId), IdType = tostring(column_ifexists("UserIdentityType", ""))
+    ));
+let Pool = C
+| where Src == "cognito-identity.amazonaws.com"
+| summarize IdCalls = count() by IP, Account;
+let BulkRows = C
+| where Src == "cognito-idp.amazonaws.com"
+| extend Client = tostring(parse_json(Req).clientId)
+| summarize SignUps = countif(Name == "SignUp"), Confirms = countif(Name == "ConfirmSignUp"), Auths = countif(Name == "InitiateAuth"), Failed = countif(isnotempty(Err)), UAs = strcat_array(make_set(UA, 3), " | "), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by IP, Account, Client, bin(TimeGenerated, 10m)
+| where SignUps >= CognitoSignUpMin
+| summarize Windows = count(), PeakSignUps = max(SignUps), SignUps = sum(SignUps), Confirms = sum(Confirms), Auths = sum(Auths), Failed = sum(Failed), UAs = make_set(UAs, 5), FirstSeen = min(FirstSeen), LastSeen = max(LastSeen) by IP, Account, Client
+| extend Pattern = "Bulk sign-up", PeakGuest = tolong(0), GuestOps = tolong(0), GuestCreds = tolong(0);
+let GuestRows = C
+| where Name in ("GetId", "GetCredentialsForIdentity", "GetOpenIdToken", "InitiateAuth", "ForgotPassword", "ResendConfirmationCode")
+| where IdType in~ ("", "unknown")
+| summarize Ops = count(), Creds = countif(Name == "GetCredentialsForIdentity" and isempty(Err)), Failed = countif(isnotempty(Err)), UAs = strcat_array(make_set(UA, 3), " | "), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by IP, Account, bin(TimeGenerated, 10m)
+| where Ops >= CognitoGuestOpsMin
+| summarize Windows = count(), PeakGuest = max(Ops), GuestOps = sum(Ops), GuestCreds = sum(Creds), Failed = sum(Failed), UAs = make_set(UAs, 5), FirstSeen = min(FirstSeen), LastSeen = max(LastSeen) by IP, Account
+| extend Pattern = "Unauthenticated identity call burst", Client = "", PeakSignUps = tolong(0), SignUps = tolong(0), Confirms = tolong(0), Auths = tolong(0);
+union BulkRows, GuestRows
+| join kind=leftouter Pool on IP, Account
+| extend IdCalls = coalesce(IdCalls, tolong(0))
+| project ["Source IP"] = IP, ["Account ID"] = Account, Pattern, ["App Client ID"] = Client, ["Windows Over Threshold"] = Windows, ["Peak Sign-ups In 10 Minutes"] = PeakSignUps, ["Sign-ups"] = SignUps, Confirmations = Confirms, Authentications = Auths, ["Peak Guest Calls In 10 Minutes"] = PeakGuest, ["Guest Calls"] = GuestOps, ["Guest Credentials Issued"] = GuestCreds, ["Identity Pool Calls From This Address"] = IdCalls, ["Failed Calls"] = Failed, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["User Agents"] = strcat_array(UAs, " | ")
+| extend Severity = case(["Guest Credentials Issued"] > 0, "High", Pattern startswith "Bulk" and (["Identity Pool Calls From This Address"] > 0 or (Confirmations > 0 and Authentications > 0)), "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Peak Sign-ups In 10 Minutes"] desc, ["Peak Guest Calls In 10 Minutes"] desc
+| project-reorder Severity
+| take 100

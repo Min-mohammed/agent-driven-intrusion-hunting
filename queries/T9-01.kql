@@ -1,0 +1,298 @@
+// HUNT: T9-01 Known blind spots and whether this workspace closes them
+// MITRE ATT&CK: TA0005, T1562
+// PURPOSE: Each known blind spot, why it matters, whether rows exist in range for the data that closes it, and what to request.
+// COVERAGE
+// TABLES: AppServiceHTTPLogs, AzureDiagnostics, AzureDevOpsAuditing, GitHubAuditLogPolling_CL, GitHubAuditLogsV2_CL, GitHubAuditLogsV3_CL, MicrosoftGraphActivityLogs, OfficeActivity, AZKVAuditLogs, StorageBlobLogs, StorageFileLogs, SecurityEvent, DeviceProcessEvents, Event, AADManagedIdentitySignInLogs, DnsEvents, ASimDnsActivityLogs, AZFWApplicationRule, ADFPipelineRun, AKSAudit, AKSAuditAdmin, {ConnectorTable}
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let Gaps = datatable(Order:int, Key:string, Gap:string, Why:string, Request:string)[
+    0, "static1", "Web shell commands sent in POST bodies", "Access logs record the request line and sizes, not the body. The commands and their output are not in any table here.", "Application and web server file system image, application logs, WAF body logging if enabled, memory capture of the worker process.",
+    1, "appsvc", "Traffic sent directly to the App Service default host name, bypassing Front Door or the gateway", "Edge logs only see what passes through the edge. Direct requests to the default host name appear only in AppServiceHTTPLogs.", "Enable the AppServiceHTTPLogs diagnostic category on every App Service and restrict direct access with access restrictions.",
+    2, "scm", "App Service SCM (Kudu) site activity", "Command execution, file access and deployments through the SCM site are a known execution path. Whether SCM requests reach AppServiceHTTPLogs depends on configuration.", "Confirm with a known deployment that SCM requests are logged; collect AppServiceAuditLogs and the Kudu trace files from the site.",
+    3, "edge", "True client address behind the edge", "Only Front Door logs both the client IP and the socket IP. Application Gateway, IIS and App Service log one address, and IIS does not log X-Forwarded-For unless a custom field is added.", "Front Door access logs; for IIS add X-Forwarded-For as a custom log field.",
+    4, "connector", "Identity governance and SaaS connector calls made from the vendor cloud", "A repointed connector sends credentials from the vendor side. Nothing in Microsoft logs shows it.", "Vendor audit logs for connector configuration changes and connector test or aggregation runs; map them with the connector parameters.",
+    5, "devops", "Source control clone and secret search activity", "Repository clones and code searches for secrets happen in GitHub or Azure DevOps and are not in Azure or Entra logs.", "GitHub Enterprise audit log (git.clone, repo access) and Azure DevOps auditing streamed to this workspace.",
+    6, "static2", "Events seen only by a second EDR product", "Certificate private key export and some credential access events are recorded by some endpoint products and not by others.", "Export from the second EDR console for the hosts and period in scope, especially certificate export on federation and certificate servers.",
+    7, "static3", "AzureActivity has no command text, request body or transfer volume", "Run Command scripts, access policy contents and the amount of data moved are not in the control-plane log.", "Script files from the VM handler folders, deployment history, and the data-plane tables for volume.",
+    8, "static4", "Azure Resource Graph shows current state only", "Posture and inventory tiles cannot show what a setting was during the incident window.", "AzureActivity for the change history; resource change history in Resource Graph (resourcechanges) for the last 14 days.",
+    9, "graph", "Microsoft Graph read requests", "Directory enumeration through Graph leaves no audit log entry. Only MicrosoftGraphActivityLogs records each HTTP request.", "Enable the MicrosoftGraphActivityLogs diagnostic category in Microsoft Entra ID.",
+    10, "ual", "Microsoft 365 unified audit log", "SharePoint, OneDrive and Exchange activity is only in the unified audit log.", "Microsoft 365 connector (OfficeActivity); for a longer look-back export from Microsoft Purview Audit.",
+    11, "mailitems", "Mailbox item access", "Without MailItemsAccessed there is no record of which mail was read.", "Confirm mailbox auditing and license level for the accounts in scope; export from Purview Audit if the workspace has none.",
+    12, "kv", "Key Vault data plane", "AzureActivity shows vault management only. Secret, key and certificate reads are only in the AuditEvent diagnostic category.", "Enable AuditEvent on every vault to this workspace.",
+    13, "storage", "Storage data plane", "Listing keys in AzureActivity is exposure; reads and lists of the data are only in the storage resource logs.", "Enable StorageRead, StorageWrite and StorageDelete on blob and file services for accounts in scope.",
+    14, "cmdline", "Process command lines on servers", "Without command lines, process events cannot show what was run.", "Enable 'Include command line in process creation events', deploy Sysmon or onboard servers to Defender for Endpoint.",
+    15, "mi", "Managed identity sign-ins", "A stolen managed identity token is used off-host; the sign-in category shows token issuance for the identity.", "Enable ManagedIdentitySignInLogs in the Entra diagnostic settings.",
+    16, "dns", "DNS and outbound proxy records for servers", "Outbound calls to request-capture services and model endpoints are found by name.", "DNS logging (DnsEvents or ASIM DNS), Azure Firewall application rule logs or proxy logs for server subnets.",
+    17, "dsaudit", "Directory service access and change auditing on domain controllers", "Replication requests, key container reads and attribute changes need events 4662 and 5136.", "Enable Audit Directory Service Access and Audit Directory Service Changes with the required SACLs, and collect the Security log from all domain controllers.",
+    18, "adf", "Data Factory pipeline and activity runs", "Control-plane success does not show that a pipeline ran or what it did.", "Enable PipelineRuns and ActivityRuns diagnostic categories on factories in scope.",
+    19, "static5", "Parent process on Linux audit records", "A Syslog-forwarded audit SYSCALL record has the parent process ID but not its name, so web-worker parentage is inferred from the service account.", "Defender for Endpoint on Linux, or auditd rules with enriched log format plus EXECVE records.",
+    20, "k8s", "Kubernetes API audit", "Pods that mount a node and secrets read across namespaces are visible only in the Kubernetes audit log. Secret reads are in the category that includes get and list requests, and the request body that shows a host path is recorded only at the Request or RequestResponse audit level.", "AKS diagnostic setting: Kubernetes Audit and Kubernetes Audit Admin Logs to resource-specific tables; review the audit level for pods.",
+    21, "static6", "Build job logs, workflow file content and branch pushes", "A build step that encodes secrets prints them into the job log. Job logs, workflow file content and branch pushes are not in Azure, Entra or workspace tables, and a process command line shows a script file name, not its content.", "The source control and CI platform: job logs, workflow history, branch protection and push audit; process telemetry from the runners.",
+    22, "static7", "Client string of the tooling in outbound traffic", "The client string a tool sends to check for updates appears only in its outbound requests: the target web server never logs it. Only proxy records that keep the User-Agent header show it.", "Proxy or TLS inspection logs that keep the User-Agent header, sent to CommonSecurityLog."
+];
+let Counts = union
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        AppServiceHTTPLogs
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        )
+    | summarize Rows = count()
+    | extend Key = "appsvc"
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        AppServiceHTTPLogs
+        | where TimeGenerated between (_s .. _e)
+        | where CsHost has "scm"
+        | take 1
+        | project TimeGenerated
+        )
+    | summarize Rows = count()
+    | extend Key = "scm"
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        AzureDiagnostics
+        | where TimeGenerated between (_s .. _e)
+        | where Category in~ ("FrontDoorAccessLog", "FrontdoorAccessLog")
+        | take 1
+        | project TimeGenerated
+        )
+    | summarize Rows = count()
+    | extend Key = "edge"
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        {ConnectorTable}
+        | where TimeGenerated between (_s .. _e)
+        | project TimeGenerated
+        )
+    | summarize Rows = count()
+    | extend Key = "connector"
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        AzureDevOpsAuditing
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        ),
+        (
+        GitHubAuditLogPolling_CL
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        ),
+        (
+        GitHubAuditLogsV2_CL
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        ),
+        (
+        GitHubAuditLogsV3_CL
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        )
+    | summarize Rows = count()
+    | extend Key = "devops"
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        MicrosoftGraphActivityLogs
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        )
+    | summarize Rows = count()
+    | extend Key = "graph"
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        OfficeActivity
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        )
+    | summarize Rows = count()
+    | extend Key = "ual"
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        OfficeActivity
+        | where TimeGenerated between (_s .. _e)
+        | where Operation == "MailItemsAccessed"
+        | take 1
+        | project TimeGenerated
+        )
+    | summarize Rows = count()
+    | extend Key = "mailitems"
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        AzureDiagnostics
+        | where TimeGenerated between (_s .. _e)
+        | where ResourceProvider =~ "MICROSOFT.KEYVAULT"
+        | take 1
+        | project TimeGenerated
+        ),
+        (
+        AZKVAuditLogs
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        )
+    | summarize Rows = count()
+    | extend Key = "kv"
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        StorageBlobLogs
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        ),
+        (
+        StorageFileLogs
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        )
+    | summarize Rows = count()
+    | extend Key = "storage"
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        SecurityEvent
+        | where TimeGenerated between (_s .. _e)
+        | where EventID == 4688
+        | where isnotempty(CommandLine)
+        | take 1
+        | project TimeGenerated
+        ),
+        (
+        DeviceProcessEvents
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        ),
+        (
+        Event
+        | where TimeGenerated between (_s .. _e)
+        | where Source == "Microsoft-Windows-Sysmon" and EventID == 1
+        | take 1
+        | project TimeGenerated
+        )
+    | summarize Rows = count()
+    | extend Key = "cmdline"
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        AADManagedIdentitySignInLogs
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        )
+    | summarize Rows = count()
+    | extend Key = "mi"
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        DnsEvents
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        ),
+        (
+        ASimDnsActivityLogs
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        ),
+        (
+        AZFWApplicationRule
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        )
+    | summarize Rows = count()
+    | extend Key = "dns"
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        SecurityEvent
+        | where TimeGenerated between (_s .. _e)
+        | where EventID in (4662, 5136)
+        | take 1
+        | project TimeGenerated
+        )
+    | summarize Rows = count()
+    | extend Key = "dsaudit"
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        ADFPipelineRun
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        )
+    | summarize Rows = count()
+    | extend Key = "adf"
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        AKSAudit
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        ),
+        (
+        AKSAuditAdmin
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        )
+    | summarize Rows = count()
+    | extend Key = "k8s"
+    );
+Gaps
+| join kind=leftouter Counts on Key
+| extend Status = case(Key startswith "static", "Not closable from this workspace: collect separately", coalesce(Rows, 0) > 0, strcat("Data present: ", tostring(Rows), " rows in range"), "Open: no rows in range")
+| project Order, Gap, Status, ["Why It Matters"] = Why, ["What To Request"] = Request
+| sort by Order asc
+| project-away Order

@@ -1,0 +1,69 @@
+// HUNT: T11-05 Permission probing: bursts of DryRun or unauthorized errors, a wide read-only call mix in a minute, and identity pool sessions with many denied calls
+// MITRE ATT&CK: T1580, T1526, T1087.004
+// PURPOSE: Identities that caused many DryRun or unauthorized errors in one minute, that made many different read-only calls across several services in one minute, and identity pool sessions that were denied many different calls in one hour.
+// FINGERPRINT
+// TABLES: AWSCloudTrail
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let HasIPs = array_length(SuspectIPs) > 0;
+let AwsProbeMinErrors = coalesce(toint("{AwsProbeMinErrors}"), 15);
+let AwsMappingMinCalls = coalesce(toint("{AwsMappingMinCalls}"), 25);
+let AwsMappingMinApis = coalesce(toint("{AwsMappingMinApis}"), 15);
+let AwsMappingMinServices = coalesce(toint("{AwsMappingMinServices}"), 4);
+let CognitoDeniedApisMin = coalesce(toint("{CognitoDeniedApisMin}"), 8);
+let M = materialize(union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Identity:string, IP:string, UA:string, Src:string, Name:string, Err:string, Account:string)[]),
+    (
+    AWSCloudTrail
+    | where TimeGenerated between (_s .. _e)
+    | where ManagementEvent == true
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(SourceIpAddress))
+    | where array_length(ExIds) == 0 or not(tolower(UserIdentityArn) in (ExIds) or tolower(UserIdentityUserName) in (ExIds) or tolower(UserIdentityAccessKeyId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(SourceIpAddress) or (array_length(IocIds) > 0 and (tolower(UserIdentityArn) in (IocIds) or tolower(UserIdentityUserName) in (IocIds) or tolower(UserIdentityAccessKeyId) in (IocIds)))
+    | project TimeGenerated, Identity = tostring(UserIdentityArn), IP = tostring(SourceIpAddress), UA = tostring(UserAgent), Src = tostring(EventSource), Name = tostring(EventName), Err = tostring(ErrorCode), Account = tostring(RecipientAccountId)
+    )
+| summarize Calls = count(), Apis = dcount(Name), Svcs = dcount(Src), Reads = countif(Name matches regex @"^(List|Get|Describe|Search|Lookup|Head)"), Errors = countif(isnotempty(Err)), Probe = countif(Err in ("Client.DryRunOperation", "Client.UnauthorizedOperation")), Sample = make_set(Name, 20), UAs = make_set(UA, 5), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Identity, Account, IP, Minute = bin(TimeGenerated, 1m)
+| where Probe >= AwsProbeMinErrors or (Calls >= AwsMappingMinCalls and Apis >= AwsMappingMinApis and Svcs >= AwsMappingMinServices and Reads * 1.0 / Calls >= 0.7));
+let PatA = M
+| where Probe >= AwsProbeMinErrors
+| extend Pattern = "DryRun or unauthorized errors in one minute", Peak = Probe;
+let PatB = M
+| where Calls >= AwsMappingMinCalls and Apis >= AwsMappingMinApis and Svcs >= AwsMappingMinServices and Reads * 1.0 / Calls >= 0.7
+| extend Pattern = "Wide read-only call mix in one minute", Peak = Calls;
+let PatC = union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Identity:string, IP:string, UA:string, Src:string, Name:string, Err:string, Account:string)[]),
+    (
+    AWSCloudTrail
+    | where TimeGenerated between (_s .. _e)
+    | where ManagementEvent == true and UserIdentityArn has "CognitoIdentityCredentials" and ErrorCode matches regex @"(?i)(AccessDenied|Unauthorized|AuthorizationError)"
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(SourceIpAddress))
+    | where array_length(ExIds) == 0 or not(tolower(UserIdentityArn) in (ExIds) or tolower(UserIdentityUserName) in (ExIds) or tolower(UserIdentityAccessKeyId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(SourceIpAddress) or (array_length(IocIds) > 0 and (tolower(UserIdentityArn) in (IocIds) or tolower(UserIdentityUserName) in (IocIds) or tolower(UserIdentityAccessKeyId) in (IocIds)))
+    | project TimeGenerated, Identity = tostring(UserIdentityArn), IP = tostring(SourceIpAddress), UA = tostring(UserAgent), Src = tostring(EventSource), Name = tostring(EventName), Err = tostring(ErrorCode), Account = tostring(RecipientAccountId)
+    )
+| summarize Calls = count(), Apis = dcount(Name), Svcs = dcount(Src), Sample = make_set(Name, 20), UAs = make_set(UA, 5), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Identity, Account, IP, Minute = bin(TimeGenerated, 1h)
+| where Apis >= CognitoDeniedApisMin
+| extend Pattern = "Identity pool session with many denied calls in an hour", Peak = Apis, Reads = tolong(0), Errors = Calls, Probe = tolong(0);
+union PatA, PatB, PatC
+| summarize Windows = count(), arg_max(Peak, Calls, Apis, Svcs, Errors, Sample, UAs), FirstSeen = min(FirstSeen), LastSeen = max(LastSeen) by Identity, Account, IP, Pattern
+| extend PublishedClient = tostring(UAs) matches regex @"(?i)(Boto3/1\.43\.|aws-cli/1\.46\.).*lang/python#3\.12", Suspect = HasIPs and (tolower(IP) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(IP, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(IP, SuspectV6), false))))
+| project Identity, ["Account ID"] = Account, ["Source IP"] = IP, Pattern, ["Windows Over Threshold"] = Windows, ["Peak For This Pattern"] = Peak, ["Calls In Peak Window"] = Calls, ["Distinct Calls In Peak Window"] = Apis, ["Distinct Services In Peak Window"] = Svcs, ["Failed Or Denied In Peak Window"] = Errors, ["Published Client String"] = PublishedClient, ["Matches Suspect List"] = Suspect, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["User Agents"] = strcat_array(UAs, " | "), ["First 20 Calls In Peak Window"] = strcat_array(Sample, ", ")
+| extend Severity = case(Pattern startswith "Identity pool" or Pattern startswith "DryRun", "High", ["Published Client String"] == true or ["Matches Suspect List"] == true, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Peak For This Pattern"] desc
+| project-reorder Severity
+| extend ["Published Client String"] = iff(["Published Client String"] == true, "Yes", "No"), ["Matches Suspect List"] = iff(["Matches Suspect List"] == true, "Yes", "No")
+| take 100

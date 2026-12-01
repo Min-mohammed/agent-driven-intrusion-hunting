@@ -1,0 +1,46 @@
+// HUNT: T4-24 On-premises Kerberos user enumeration, password spray and SMB or WinRM fan-out
+// MITRE ATT&CK: T1589, T1110.003, T1021.002, T1021.006
+// PURPOSE: Source addresses generating bursts of Kerberos unknown-principal (4768/0x6) or bad-password (4771/0x18) errors across many accounts, SMB network logons across many hosts, or WinRM connections across many hosts within 10 minutes.
+// FINGERPRINT
+// TABLES: SecurityEvent, DeviceNetworkEvents
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let KerbEnumMinAccounts = coalesce(toint("{KerbEnumMinAccounts}"), 25);
+let NetLogonFanoutMinHosts = coalesce(toint("{NetLogonFanoutMinHosts}"), 10);
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Src:string, Signal:string, Events:long, Targets:long, UnknownErr:long, BadPwdErr:long, Sample:string)[]),
+    (
+    SecurityEvent
+    | where TimeGenerated between (_s .. _e)
+    | where EventID in (4768, 4771)
+    | extend Code = tostring(Status), Src = replace_string(tostring(IpAddress), "::ffff:", "")
+    | where isnotempty(Src) and Src != "-" and Src != "::1" and Src != "127.0.0.1"
+    | summarize Events = count(), Targets = dcount(TargetUserName), UnknownErr = countif(EventID == 4768 and Code =~ "0x6"), BadPwdErr = countif(EventID == 4771 and Code =~ "0x18"), Sample = strcat_array(make_set(TargetUserName, 15), ", ") by Src, Win = bin(TimeGenerated, 10m)
+    | where Targets >= KerbEnumMinAccounts and (UnknownErr >= 10 or BadPwdErr >= 10)
+    | project TimeGenerated = Win, Src, Signal = "Kerberos user enumeration or password spray", Events, Targets, UnknownErr, BadPwdErr, Sample
+    ),
+    (
+    SecurityEvent
+    | where TimeGenerated between (_s .. _e)
+    | where EventID == 4624 and LogonType == 3 and AuthenticationPackageName in ("NTLM", "Kerberos")
+    | extend Src = replace_string(tostring(IpAddress), "::ffff:", "")
+    | where isnotempty(Src) and Src != "-" and Src != "::1" and Src != "127.0.0.1"
+    | summarize Events = count(), Targets = dcount(Computer), Sample = strcat_array(make_set(Computer, 15), ", ") by Src, Win = bin(TimeGenerated, 10m)
+    | where Targets >= NetLogonFanoutMinHosts
+    | project TimeGenerated = Win, Src, Signal = "Network logons to many hosts", Events, Targets, UnknownErr = tolong(0), BadPwdErr = tolong(0), Sample
+    ),
+    (
+    DeviceNetworkEvents
+    | where TimeGenerated between (_s .. _e)
+    | where RemotePort in (5985, 5986) and ActionType in ("ConnectionSuccess", "ConnectionAttempt")
+    | summarize Events = count(), Targets = dcount(RemoteIP), Sample = strcat_array(make_set(RemoteIP, 15), ", ") by Src = tostring(DeviceName), Win = bin(TimeGenerated, 10m)
+    | where Targets >= NetLogonFanoutMinHosts
+    | project TimeGenerated = Win, Src, Signal = "WinRM outbound fan-out to many hosts", Events, Targets, UnknownErr = tolong(0), BadPwdErr = tolong(0), Sample
+    )
+| summarize Windows = count(), Events = sum(Events), PeakTargets = max(Targets), UnknownErr = sum(UnknownErr), BadPwdErr = sum(BadPwdErr), Samples = make_set(Sample, 3), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Src, Signal
+| project ["Source IP Or Host"] = Src, Signal, ["10-Minute Windows"] = Windows, Events, ["Peak Targets In 10 Minutes"] = PeakTargets, ["Unknown Account Errors"] = UnknownErr, ["Bad Password Errors"] = BadPwdErr, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["Sample Targets"] = strcat_array(Samples, " | ")
+| extend Severity = case(Signal startswith "Kerberos" and ["Unknown Account Errors"] >= 10 and ["Bad Password Errors"] >= 10, "High", Signal startswith "WinRM" or ["Peak Targets In 10 Minutes"] >= 25, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Peak Targets In 10 Minutes"] desc, Events desc
+| project-reorder Severity
+| take 100

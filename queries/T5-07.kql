@@ -1,0 +1,49 @@
+// HUNT: T5-07 Logging and network control changes
+// MITRE ATT&CK: T1562.008, T1562.007, T1562.001
+// PURPOSE: Changes that reduce visibility or open network paths: diagnostic settings, network security groups, firewalls, service firewall rules, resource locks, Sentinel content and workspace tables.
+// FINGERPRINT
+// TABLES: AzureActivity
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectAppIds = _arr(_i.app);
+let SuspectAccounts = _arr(_i.acct);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let HasIPs = array_length(SuspectIPs) > 0;
+let HasAppIds = array_length(SuspectAppIds) > 0;
+let HasAccounts = array_length(SuspectAccounts) > 0;
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Caller:string, CallerIp:string, AppId:string, TokenId:string, Operation:string, Status:string, SubStatus:string, ResourceId:string, ResourceGroup:string, CorrelationId:string)[]),
+    (
+    AzureActivity
+    | where TimeGenerated between (_s .. _e)
+    | where (OperationNameValue has "diagnosticSettings" and OperationNameValue has_any ("write", "delete")) or (OperationNameValue has_any ("networkSecurityGroups", "azureFirewalls", "firewallPolicies", "firewallRules", "ipFirewallRules", "virtualNetworkRules") and OperationNameValue has_any ("write", "delete")) or (OperationNameValue has "Microsoft.Authorization/locks" and OperationNameValue has "delete") or (OperationNameValue has "Microsoft.SecurityInsights" and OperationNameValue has "delete") or (OperationNameValue has "Microsoft.Security/pricings" and OperationNameValue has "write") or (OperationNameValue has "Microsoft.OperationalInsights/workspaces" and OperationNameValue has_any ("delete", "tables/write", "dataExports/delete"))
+    | where ActivityStatusValue in~ ("Success", "Succeeded", "Failure", "Failed")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(CallerIpAddress))
+    | where array_length(ExIds) == 0 or not(tolower(Caller) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(CallerIpAddress) or (array_length(IocIds) > 0 and (tolower(Caller) in (IocIds) or Claims has_any (IocIds)))
+    | extend C = parse_json(Claims)
+    | extend AppId = tostring(C.appid), TokenId = tostring(C.uti), CallerObjectId = tostring(C["http://schemas.microsoft.com/identity/claims/objectidentifier"])
+    | project TimeGenerated, Caller = tostring(Caller), CallerIp = tostring(CallerIpAddress), AppId, TokenId, Operation = tostring(OperationNameValue), Status = tostring(ActivityStatusValue), SubStatus = tostring(ActivitySubstatusValue), ResourceId = tolower(tostring(_ResourceId)), ResourceGroup = tolower(tostring(ResourceGroup)), CorrelationId = tostring(CorrelationId)
+    )
+| extend Class = case(Operation has "diagnosticSettings" and Operation has "delete", "Diagnostic setting deleted", Operation has "diagnosticSettings", "Diagnostic setting written", Operation has "networkSecurityGroups", "Network security group change", Operation has_any ("azureFirewalls", "firewallPolicies"), "Azure Firewall change", Operation has_any ("firewallRules", "ipFirewallRules", "virtualNetworkRules"), "Service firewall rule change", Operation has "locks", "Resource lock deleted", Operation has "Microsoft.SecurityInsights", "Sentinel content deleted", Operation has "pricings", "Defender plan changed", Operation has "Microsoft.OperationalInsights", "Log Analytics workspace or table change", "Other")
+| summarize Events = dcount(CorrelationId), Succeeded = dcountif(CorrelationId, Status in~ ("Success", "Succeeded")), Resources = make_set(ResourceId, 20), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Class, Operation, Caller, AppId, CallerIp
+| extend Suspect = (HasIPs and (tolower(CallerIp) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(CallerIp, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(CallerIp, SuspectV6), false))))) or (HasAccounts and tolower(Caller) in (SuspectAccounts)) or (HasAppIds and (tolower(AppId) in (SuspectAppIds) or tolower(Caller) in (SuspectAppIds)))
+| project Class, Operation, Caller, ["App ID"] = AppId, ["Caller IP"] = CallerIp, Events, Successful = Succeeded, ["Matches Suspect List"] = Suspect, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 20 Resources"] = strcat_array(Resources, ", ")
+| extend Severity = iff(Class has_any ("Diagnostic setting deleted", "Sentinel content deleted", "Resource lock deleted") or ["Matches Suspect List"] == true, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Matches Suspect List"] desc, Class asc, ["First Seen (UTC)"] asc
+| project-reorder Severity
+| extend ["Matches Suspect List"] = iff(["Matches Suspect List"] == true, "Yes", "No")
+| take 200

@@ -1,0 +1,32 @@
+// HUNT: T7-07 Applications with high privilege or directory write permissions (OAuthAppInfo)
+// MITRE ATT&CK: T1098.003, T1199, T1528
+// PURPOSE: Latest inventory row per application whose privilege level is high, which holds one of the listed high-privilege permissions or which is on the list of third-party applications under review, with publisher, origin, consent and last use.
+// POSTURE
+// TABLES: OAuthAppInfo
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectAppIds = _arr(_i.app);
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let VendorAppIds = _lst(tolower("{VendorAppIds:escapejson}"));
+let DirectoryWritePermissions = _lst(tolower("{DirectoryWritePermissions:escapejson}"));
+let HasAppIds = array_length(SuspectAppIds) > 0;
+union isfuzzy=true
+    (datatable(Snapshot:datetime, AppName:string, AppId:string, SpId:string, Origin:string, Status:string, Privilege:string, AdminConsented:string, Users:long, LastUsed:datetime, Added:datetime, Publisher:string, PermText:string)[]),
+    (
+    OAuthAppInfo
+    | where TimeGenerated between (_e - 35d .. _e)
+    | summarize arg_max(TimeGenerated, AppName, ServicePrincipalId, AppOrigin, AppStatus, PrivilegeLevel, IsAdminConsented, ConsentedUsersCount, LastUsedTime, AddedOnTime, VerifiedPublisher, Permissions) by OAuthAppId
+    | project Snapshot = TimeGenerated, AppName = tostring(AppName), AppId = tolower(tostring(OAuthAppId)), SpId = tolower(tostring(ServicePrincipalId)), Origin = tostring(AppOrigin), Status = tostring(AppStatus), Privilege = tostring(PrivilegeLevel), AdminConsented = tostring(IsAdminConsented), Users = tolong(ConsentedUsersCount), LastUsed = todatetime(LastUsedTime), Added = todatetime(AddedOnTime), Publisher = tostring(VerifiedPublisher.DisplayName), PermText = tolower(tostring(Permissions))
+    )
+| where Status !~ "Deleted"
+| extend Held = set_intersect(coalesce(extract_all(@"([a-z0-9_]+(?:\.[a-z0-9_]+)+)", PermText), dynamic([])), DirectoryWritePermissions)
+| extend Vendor = array_length(VendorAppIds) > 0 and (AppId in (VendorAppIds) or SpId in (VendorAppIds))
+| where Privilege =~ "High" or array_length(Held) > 0 or Vendor
+| extend Suspect = HasAppIds and (AppId in (SuspectAppIds) or SpId in (SuspectAppIds))
+| project Application = AppName, ["App ID"] = AppId, Origin, ["Verified Publisher"] = Publisher, Status, ["Privilege Level"] = Privilege, ["Listed Permissions Held"] = strcat_array(Held, ", "), ["Admin Consented"] = AdminConsented, ["Consented Users"] = Users, ["Added (UTC)"] = format_datetime(Added, "yyyy-MM-dd HH:mm:ss"), ["Added In Hunt Window"] = iff(Added >= _s, "Yes", "No"), ["Last Used (UTC)"] = format_datetime(LastUsed, "yyyy-MM-dd HH:mm:ss"), ["Days Since Last Use"] = iff(isnull(LastUsed), long(null), tolong((_e - LastUsed) / 1d)), ["Matches Suspect App ID"] = iff(Suspect, "Yes", "No"), ["Third-party Application Under Review"] = iff(Vendor, "Yes", "No"), ["Inventory Row (UTC)"] = format_datetime(Snapshot, "yyyy-MM-dd HH:mm:ss")
+| extend Severity = case(["Matches Suspect App ID"] == "Yes", "Critical", isnotempty(["Listed Permissions Held"]), "High", ["Privilege Level"] =~ "High", "Medium", "Low")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Listed Permissions Held"] desc, ["Days Since Last Use"] desc
+| project-reorder Severity
+| take 500

@@ -1,0 +1,30 @@
+// HUNT: T4-10 Connector endpoint changed to an unexpected host (customer-mapped table)
+// MITRE ATT&CK: T1556, T1557, T1098
+// PURPOSE: Connector or identity governance configuration changes where the authentication or token endpoint now points at a host that is not on the legitimate identity provider list.
+// FINGERPRINT
+// TABLES: {ConnectorTable}
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let RequestCaptureDomains = _lst("{RequestCaptureDomains:escapejson}");
+let LegitIdpDomains = _lst(tolower("{LegitIdpDomains:escapejson}"));
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Connector:string, Actor:string, Endpoint:string)[]),
+    (
+    {ConnectorTable}
+    | where TimeGenerated between (_s .. _e)
+    | extend Endpoint = tostring(column_ifexists(@"{ConnectorEndpointColumn}", "")), Actor = tostring(column_ifexists(@"{ConnectorActorColumn}", "")), Connector = tostring(column_ifexists(@"{ConnectorNameColumn}", ""))
+    | where isnotempty(Endpoint)
+    | project TimeGenerated, Connector, Actor, Endpoint
+    )
+| extend EndpointHost = tolower(tostring(extract(@"^(?:https?://)?([^/:?]+)", 1, Endpoint)))
+| extend Labels = split(EndpointHost, ".")
+| extend Suffixes = pack_array(EndpointHost, strcat_array(array_slice(Labels, 1, -1), "."), strcat_array(array_slice(Labels, 2, -1), "."), strcat_array(array_slice(Labels, 3, -1), "."), strcat_array(array_slice(Labels, 4, -1), "."))
+| extend Assessment = case(Endpoint has_any (RequestCaptureDomains), "Endpoint points at a request-capture or tunnelling service", isempty(EndpointHost) or array_length(Labels) < 2, "No host name in value", array_length(set_intersect(Suffixes, LegitIdpDomains)) > 0, "On legitimate list", "Host is not on the legitimate identity provider list")
+| where Assessment !in ("On legitimate list", "No host name in value")
+| project ["Changed (UTC)"] = format_datetime(TimeGenerated, "yyyy-MM-dd HH:mm:ss"), Connector, Actor, ["Endpoint Host"] = EndpointHost, Assessment, ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", TimeGenerated > ContainmentTime, "Yes", "No"), ["Endpoint Value"] = Endpoint
+| extend Severity = case(Assessment startswith "Endpoint points", "Critical", Assessment startswith "Host is not", "High", "Low")
+| sort by ["Changed (UTC)"] asc
+| project-reorder Severity
+| take 100

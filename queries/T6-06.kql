@@ -1,0 +1,50 @@
+// HUNT: T6-06 SharePoint and OneDrive access by applications
+// MITRE ATT&CK: T1213.002, T1530, T1567
+// PURPOSE: File operations in SharePoint and OneDrive performed with an application context, split into downloads, accessed and other.
+// FINGERPRINT
+// TABLES: OfficeActivity
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectAppIds = _arr(_i.app);
+let SuspectAccounts = _arr(_i.acct);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let HasIPs = array_length(SuspectIPs) > 0;
+let HasAppIds = array_length(SuspectAppIds) > 0;
+let HasAccounts = array_length(SuspectAccounts) > 0;
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, UserId:string, ClientApp:string, ClientIp:string, Site:string, Operation:string, FileName:string, Ext:string, UserAgent:string)[]),
+    (
+    OfficeActivity
+    | where TimeGenerated between (_s .. _e)
+    | where OfficeWorkload in ("SharePoint", "OneDrive")
+    | where Operation in ("FileDownloaded", "FileSyncDownloadedFull", "FileAccessed", "FileAccessedExtended", "FilePreviewed", "FileCopied", "FileUploaded", "FileModified", "FileDeleted", "SearchQueryPerformed")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(tostring(extract(@"^\[?(\d+\.\d+\.\d+\.\d+|[0-9a-fA-F:]+)\]?", 1, ClientIP))))
+    | where array_length(ExIds) == 0 or not(tolower(UserId) in (ExIds) or tolower(AppId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(tostring(extract(@"^\[?(\d+\.\d+\.\d+\.\d+|[0-9a-fA-F:]+)\]?", 1, ClientIP))) or (array_length(IocIds) > 0 and (tolower(UserId) in (IocIds) or tolower(AppId) in (IocIds)))
+    | extend ClientApp = tolower(coalesce(tostring(AppAccessContext.ClientAppId), AppId))
+    | where UserId has "app@sharepoint" or isnotempty(ClientApp)
+    | project TimeGenerated, UserId = tolower(tostring(UserId)), ClientApp, ClientIp = tostring(extract(@"^\[?(\d+\.\d+\.\d+\.\d+|[0-9a-fA-F:]+)\]?", 1, tostring(coalesce(ClientIP, Client_IPAddress, ActorIpAddress)))), Site = tostring(Site_Url), Operation = tostring(Operation), FileName = tostring(SourceFileName), Ext = tolower(tostring(SourceFileExtension)), UserAgent = tostring(UserAgent)
+    )
+| extend AccessType = iff(UserId has "app@sharepoint", "App-only", "Delegated through an application")
+| extend Suspect = (HasIPs and (tolower(ClientIp) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ClientIp, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ClientIp, SuspectV6), false))))) or (HasAppIds and ClientApp in (SuspectAppIds)) or (HasAccounts and UserId in (SuspectAccounts))
+| where AccessType == "App-only" or Suspect
+| summarize Downloaded = countif(Operation in ("FileDownloaded", "FileSyncDownloadedFull")), Accessed = countif(Operation in ("FileAccessed", "FileAccessedExtended", "FilePreviewed")), Other = countif(Operation !in ("FileDownloaded", "FileSyncDownloadedFull", "FileAccessed", "FileAccessedExtended", "FilePreviewed")), Files = dcount(FileName), Extensions = make_set(Ext, 15), UserAgents = make_set(UserAgent, 3), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Suspect = max(toint(Suspect)) by ClientApp, UserId, AccessType, ClientIp, Site
+| project ["Client App ID"] = ClientApp, Account = UserId, ["Access Type"] = AccessType, ["Client IP"] = ClientIp, Site, Downloaded, Accessed, Other, ["Distinct Files"] = Files, ["Matches Suspect List"] = Suspect == 1, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), Extensions = strcat_array(Extensions, ", "), ["User Agents"] = strcat_array(UserAgents, " | ")
+| extend Severity = iff(["Matches Suspect List"] == true or Downloaded >= 100, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Matches Suspect List"] desc, ["Distinct Files"] desc
+| project-reorder Severity
+| extend ["Matches Suspect List"] = iff(["Matches Suspect List"] == true, "Yes", "No")
+| take 100

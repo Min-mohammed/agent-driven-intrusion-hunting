@@ -1,0 +1,28 @@
+// HUNT: T6-09 Database audit logs: staging tables, bulk table drops and payment table reads or wipes
+// MITRE ATT&CK: T1005, T1074, T1485, T1070
+// PURPOSE: Database audit records showing ZQ-prefixed staging table creation or drops, bulk drops of staging or backup tables, encrypted card column reads, or bulk reads, INTO OUTFILE dumps and updates of sensitive payment tables.
+// FINGERPRINT
+// TABLES: AzureDiagnostics
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let SensitiveDbTables = _lst(tolower("{SensitiveDbTables:escapejson}"));
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Resource:string, DbUser:string, DbHost:string, Sql:string)[]),
+    (
+    AzureDiagnostics
+    | where TimeGenerated between (_s .. _e)
+    | where Category in ("MySqlAuditLogs", "MySqlSlowLogs")
+    | extend Sql = tostring(column_ifexists("sql_text_s", "")), DbUser = tostring(column_ifexists("user_s", "")), DbHost = tostring(column_ifexists("host_s", ""))
+    | where isnotempty(Sql)
+    | project TimeGenerated, Resource = tostring(Resource), DbUser, DbHost, Sql
+    )
+| extend Kind = case(Sql matches regex @"(?i)\b(create|drop)\s+table\s+(if\s+(not\s+)?exists\s+)?`?zq", "Staging table created or dropped", Sql matches regex @"(?i)\bdrop\s+table\b" and Sql matches regex @"(?i)(zq|backup)", "Drop of staging or backup table", Sql has "cc_number_enc", "Encrypted card column read", Sql matches regex @"(?i)\bupdate\b" and tolower(Sql) has_any (SensitiveDbTables), "Sensitive table updated", Sql matches regex @"(?i)\b(select|into\s+outfile)\b" and tolower(Sql) has_any (SensitiveDbTables) and Sql matches regex @"(?i)(additional_information|additional_data|cc_)", "Sensitive table data selected or dumped", "")
+| where isnotempty(Kind)
+| summarize Statements = count(), Kinds = make_set(Kind, 6), CardReads = countif(Kind == "Encrypted card column read"), StagingDrops = countif(Kind startswith "Staging" or Kind startswith "Drop"), Samples = make_set(substring(Sql, 0, 200), 10), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Resource, DbUser, DbHost
+| project Resource, ["Database User"] = DbUser, ["Client Host"] = DbHost, Statements, ["Distinct Signal Kinds"] = array_length(Kinds), ["Encrypted Card Column Reads"] = CardReads, ["Staging Or Bulk Drop Statements"] = StagingDrops, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), Signals = strcat_array(Kinds, ", "), ["First 10 Sample SQL"] = strcat_array(Samples, " || ")
+| extend Severity = case(["Encrypted Card Column Reads"] > 0 or ["Distinct Signal Kinds"] >= 2, "Critical", ["Staging Or Bulk Drop Statements"] > 0, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Distinct Signal Kinds"] desc, Statements desc
+| project-reorder Severity
+| take 100

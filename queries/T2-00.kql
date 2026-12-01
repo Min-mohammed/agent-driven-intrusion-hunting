@@ -1,0 +1,226 @@
+// HUNT: T2-00 Overview
+// MITRE ATT&CK: T1059, T1068, T1651
+// PURPOSE: Counts of the host-plane signals this tab hunts for, with the time of the last matching event.
+// FINGERPRINT
+// TABLES: DeviceProcessEvents, SecurityEvent, Event, Syslog, AzureActivity, AppServiceHTTPLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let PrivEscTools = _lst("{PrivEscTools:escapejson}");
+let WebWorkerProcesses = _lst(tolower("{WebWorkerProcesses:escapejson}"));
+let ShellChildProcesses = _lst(tolower("{ShellChildProcesses:escapejson}"));
+let WebServiceAccounts = _lst("{WebServiceAccounts:escapejson}");
+let CiEncoderMarkers = _lst("{CiEncoderMarkers:escapejson}");
+let CiSecretMarkers = _lst("{CiSecretMarkers:escapejson}");
+let ShortBinaryMaxLen = coalesce(toint("{ShortBinaryMaxLen}"), 3);
+union
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, pSrc:string, pHost:string, pUser:string, pParent:string, pGrand:string, pParentCmd:string, pImage:string, pPath:string, pCmd:string, pHash:string)[]),
+        (
+        DeviceProcessEvents
+        | where TimeGenerated between (_s .. _e)
+        | where ProcessCommandLine has_any (ShellChildProcesses) or FolderPath has_any (ShellChildProcesses) or FileName has_any (ShellChildProcesses) or InitiatingProcessFileName has_any (ShellChildProcesses) or InitiatingProcessParentFileName has_any (ShellChildProcesses)
+        | extend pSrc = "Defender for Endpoint", pHost = DeviceName, pUser = strcat(AccountDomain, @"\", AccountName), pParent = tolower(InitiatingProcessFileName), pGrand = tolower(InitiatingProcessParentFileName), pParentCmd = InitiatingProcessCommandLine, pImage = tolower(FileName), pPath = FolderPath, pCmd = ProcessCommandLine, pHash = SHA256
+        | where pImage in (ShellChildProcesses)
+        | where pParent in (WebWorkerProcesses) or (pSrc startswith "Linux audit SYSCALL" and pUser has_any (WebServiceAccounts))
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        SecurityEvent
+        | where TimeGenerated between (_s .. _e)
+        | where EventID == 4688
+        | where CommandLine has_any (ShellChildProcesses) or NewProcessName has_any (ShellChildProcesses) or ParentProcessName has_any (ShellChildProcesses)
+        | extend pSrc = "Security event 4688", pHost = Computer, pUser = Account, pParent = tolower(tostring(extract(@"([^\\/]+)$", 1, ParentProcessName))), pGrand = "", pParentCmd = "", pImage = tolower(tostring(extract(@"([^\\/]+)$", 1, NewProcessName))), pPath = NewProcessName, pCmd = CommandLine, pHash = ""
+        | where pImage in (ShellChildProcesses)
+        | where pParent in (WebWorkerProcesses) or (pSrc startswith "Linux audit SYSCALL" and pUser has_any (WebServiceAccounts))
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        Event
+        | where TimeGenerated between (_s .. _e)
+        | where Source == "Microsoft-Windows-Sysmon" and EventID == 1
+        | where EventData has_any (ShellChildProcesses)
+        | extend pSrc = "Sysmon event 1", pHost = Computer, pUser = tostring(extract(@"<Data Name=""User"">([^<]*)</Data>", 1, EventData)), pPath = tostring(extract(@"<Data Name=""Image"">([^<]*)</Data>", 1, EventData)), pCmd = tostring(extract(@"<Data Name=""CommandLine"">([^<]*)</Data>", 1, EventData)), pParentPath = tostring(extract(@"<Data Name=""ParentImage"">([^<]*)</Data>", 1, EventData)), pParentCmd = tostring(extract(@"<Data Name=""ParentCommandLine"">([^<]*)</Data>", 1, EventData)), pHash = tostring(extract(@"SHA256=([0-9A-Fa-f]+)", 1, EventData))
+        | extend pParent = tolower(tostring(extract(@"([^\\/]+)$", 1, pParentPath))), pGrand = "", pImage = tolower(tostring(extract(@"([^\\/]+)$", 1, pPath)))
+        | where pImage in (ShellChildProcesses)
+        | where pParent in (WebWorkerProcesses) or (pSrc startswith "Linux audit SYSCALL" and pUser has_any (WebServiceAccounts))
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        Syslog
+        | where TimeGenerated between (_s .. _e)
+        | where SyslogMessage has "type=SYSCALL" and SyslogMessage has_any ("syscall=59", "SYSCALL=execve")
+        | where SyslogMessage has_any (ShellChildProcesses)
+        | extend pSrc = "Linux audit SYSCALL execve", pHost = Computer, pUser = coalesce(tostring(extract(@" UID=""([^""]+)""", 1, SyslogMessage)), tostring(extract(@" uid=(\d+)", 1, SyslogMessage))), pParent = "", pGrand = "", pParentCmd = strcat("ppid=", tostring(extract(@" ppid=(\d+)", 1, SyslogMessage))), pImage = tolower(tostring(extract(@" comm=""([^""]+)""", 1, SyslogMessage))), pPath = tostring(extract(@" exe=""([^""]+)""", 1, SyslogMessage)), pCmd = "", pHash = ""
+        | where pImage in (ShellChildProcesses)
+        | where pParent in (WebWorkerProcesses) or (pSrc startswith "Linux audit SYSCALL" and pUser has_any (WebServiceAccounts))
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        Syslog
+        | where TimeGenerated between (_s .. _e)
+        | where SyslogMessage has "type=EXECVE"
+        | where SyslogMessage has_any (ShellChildProcesses)
+        | extend pSrc = "Linux audit EXECVE", pHost = Computer, pUser = "", pParent = "", pGrand = "", pParentCmd = "", pPath = tostring(extract(@" a0=""?([^"" ]+)", 1, SyslogMessage)), pCmd = tostring(extract(@"(a0=.*)$", 1, SyslogMessage)), pHash = ""
+        | extend pImage = tolower(tostring(extract(@"([^/]+)$", 1, pPath)))
+        | where pImage in (ShellChildProcesses)
+        | where pParent in (WebWorkerProcesses) or (pSrc startswith "Linux audit SYSCALL" and pUser has_any (WebServiceAccounts))
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        )
+    | project TimeGenerated, LogSource = tostring(pSrc), Host = tostring(pHost), Account = tostring(pUser), Parent = tostring(pParent), GrandParent = tostring(pGrand), ParentCmd = tostring(pParentCmd), Image = tostring(pImage), ImagePath = tostring(pPath), Cmd = tostring(pCmd), Sha256 = tostring(pHash)
+    | summarize Count = count(), LastEvent = max(TimeGenerated)
+    | extend Metric = "Shells and tools started by web worker processes", Amber = tolong(25), Order = 0
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, pSrc:string, pHost:string, pUser:string, pParent:string, pGrand:string, pParentCmd:string, pImage:string, pPath:string, pCmd:string, pHash:string)[]),
+        (
+        DeviceProcessEvents
+        | where TimeGenerated between (_s .. _e)
+        | where ProcessCommandLine has_any (PrivEscTools) or ProcessCommandLine has_any ("Temp", "ProgramData", "Public", "inetpub", "wwwroot", "Tasks", "Downloads", "AppData", "Recycle") or FolderPath has_any (PrivEscTools) or FolderPath has_any ("Temp", "ProgramData", "Public", "inetpub", "wwwroot", "Tasks", "Downloads", "AppData", "Recycle") or FileName has_any (PrivEscTools) or FileName has_any ("Temp", "ProgramData", "Public", "inetpub", "wwwroot", "Tasks", "Downloads", "AppData", "Recycle") or InitiatingProcessFileName has_any (PrivEscTools) or InitiatingProcessFileName has_any ("Temp", "ProgramData", "Public", "inetpub", "wwwroot", "Tasks", "Downloads", "AppData", "Recycle") or InitiatingProcessParentFileName has_any (PrivEscTools) or InitiatingProcessParentFileName has_any ("Temp", "ProgramData", "Public", "inetpub", "wwwroot", "Tasks", "Downloads", "AppData", "Recycle")
+        | extend pSrc = "Defender for Endpoint", pHost = DeviceName, pUser = strcat(AccountDomain, @"\", AccountName), pParent = tolower(InitiatingProcessFileName), pGrand = tolower(InitiatingProcessParentFileName), pParentCmd = InitiatingProcessCommandLine, pImage = tolower(FileName), pPath = FolderPath, pCmd = ProcessCommandLine, pHash = SHA256
+        | where pCmd has_any (PrivEscTools) or pImage has_any (PrivEscTools) or (pImage endswith ".exe" and strlen(tostring(split(pImage, ".")[0])) <= ShortBinaryMaxLen and pPath has_any ("Temp", "ProgramData", "Public", "inetpub", "wwwroot", "Tasks", "Downloads", "AppData", "Recycle"))
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        SecurityEvent
+        | where TimeGenerated between (_s .. _e)
+        | where EventID == 4688
+        | where CommandLine has_any (PrivEscTools) or CommandLine has_any ("Temp", "ProgramData", "Public", "inetpub", "wwwroot", "Tasks", "Downloads", "AppData", "Recycle") or NewProcessName has_any (PrivEscTools) or NewProcessName has_any ("Temp", "ProgramData", "Public", "inetpub", "wwwroot", "Tasks", "Downloads", "AppData", "Recycle") or ParentProcessName has_any (PrivEscTools) or ParentProcessName has_any ("Temp", "ProgramData", "Public", "inetpub", "wwwroot", "Tasks", "Downloads", "AppData", "Recycle")
+        | extend pSrc = "Security event 4688", pHost = Computer, pUser = Account, pParent = tolower(tostring(extract(@"([^\\/]+)$", 1, ParentProcessName))), pGrand = "", pParentCmd = "", pImage = tolower(tostring(extract(@"([^\\/]+)$", 1, NewProcessName))), pPath = NewProcessName, pCmd = CommandLine, pHash = ""
+        | where pCmd has_any (PrivEscTools) or pImage has_any (PrivEscTools) or (pImage endswith ".exe" and strlen(tostring(split(pImage, ".")[0])) <= ShortBinaryMaxLen and pPath has_any ("Temp", "ProgramData", "Public", "inetpub", "wwwroot", "Tasks", "Downloads", "AppData", "Recycle"))
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        Event
+        | where TimeGenerated between (_s .. _e)
+        | where Source == "Microsoft-Windows-Sysmon" and EventID == 1
+        | where EventData has_any (PrivEscTools) or EventData has_any ("Temp", "ProgramData", "Public", "inetpub", "wwwroot", "Tasks", "Downloads", "AppData", "Recycle")
+        | extend pSrc = "Sysmon event 1", pHost = Computer, pUser = tostring(extract(@"<Data Name=""User"">([^<]*)</Data>", 1, EventData)), pPath = tostring(extract(@"<Data Name=""Image"">([^<]*)</Data>", 1, EventData)), pCmd = tostring(extract(@"<Data Name=""CommandLine"">([^<]*)</Data>", 1, EventData)), pParentPath = tostring(extract(@"<Data Name=""ParentImage"">([^<]*)</Data>", 1, EventData)), pParentCmd = tostring(extract(@"<Data Name=""ParentCommandLine"">([^<]*)</Data>", 1, EventData)), pHash = tostring(extract(@"SHA256=([0-9A-Fa-f]+)", 1, EventData))
+        | extend pParent = tolower(tostring(extract(@"([^\\/]+)$", 1, pParentPath))), pGrand = "", pImage = tolower(tostring(extract(@"([^\\/]+)$", 1, pPath)))
+        | where pCmd has_any (PrivEscTools) or pImage has_any (PrivEscTools) or (pImage endswith ".exe" and strlen(tostring(split(pImage, ".")[0])) <= ShortBinaryMaxLen and pPath has_any ("Temp", "ProgramData", "Public", "inetpub", "wwwroot", "Tasks", "Downloads", "AppData", "Recycle"))
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        Syslog
+        | where TimeGenerated between (_s .. _e)
+        | where SyslogMessage has "type=SYSCALL" and SyslogMessage has_any ("syscall=59", "SYSCALL=execve")
+        | where SyslogMessage has_any (PrivEscTools) or SyslogMessage has_any ("Temp", "ProgramData", "Public", "inetpub", "wwwroot", "Tasks", "Downloads", "AppData", "Recycle")
+        | extend pSrc = "Linux audit SYSCALL execve", pHost = Computer, pUser = coalesce(tostring(extract(@" UID=""([^""]+)""", 1, SyslogMessage)), tostring(extract(@" uid=(\d+)", 1, SyslogMessage))), pParent = "", pGrand = "", pParentCmd = strcat("ppid=", tostring(extract(@" ppid=(\d+)", 1, SyslogMessage))), pImage = tolower(tostring(extract(@" comm=""([^""]+)""", 1, SyslogMessage))), pPath = tostring(extract(@" exe=""([^""]+)""", 1, SyslogMessage)), pCmd = "", pHash = ""
+        | where pCmd has_any (PrivEscTools) or pImage has_any (PrivEscTools) or (pImage endswith ".exe" and strlen(tostring(split(pImage, ".")[0])) <= ShortBinaryMaxLen and pPath has_any ("Temp", "ProgramData", "Public", "inetpub", "wwwroot", "Tasks", "Downloads", "AppData", "Recycle"))
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        Syslog
+        | where TimeGenerated between (_s .. _e)
+        | where SyslogMessage has "type=EXECVE"
+        | where SyslogMessage has_any (PrivEscTools) or SyslogMessage has_any ("Temp", "ProgramData", "Public", "inetpub", "wwwroot", "Tasks", "Downloads", "AppData", "Recycle")
+        | extend pSrc = "Linux audit EXECVE", pHost = Computer, pUser = "", pParent = "", pGrand = "", pParentCmd = "", pPath = tostring(extract(@" a0=""?([^"" ]+)", 1, SyslogMessage)), pCmd = tostring(extract(@"(a0=.*)$", 1, SyslogMessage)), pHash = ""
+        | extend pImage = tolower(tostring(extract(@"([^/]+)$", 1, pPath)))
+        | where pCmd has_any (PrivEscTools) or pImage has_any (PrivEscTools) or (pImage endswith ".exe" and strlen(tostring(split(pImage, ".")[0])) <= ShortBinaryMaxLen and pPath has_any ("Temp", "ProgramData", "Public", "inetpub", "wwwroot", "Tasks", "Downloads", "AppData", "Recycle"))
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        )
+    | project TimeGenerated, LogSource = tostring(pSrc), Host = tostring(pHost), Account = tostring(pUser), Parent = tostring(pParent), GrandParent = tostring(pGrand), ParentCmd = tostring(pParentCmd), Image = tostring(pImage), ImagePath = tostring(pPath), Cmd = tostring(pCmd), Sha256 = tostring(pHash)
+    | summarize Count = count(), LastEvent = max(TimeGenerated)
+    | extend Metric = "Privilege escalation tool or short renamed binary executions", Amber = tolong(0), Order = 1
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        AzureActivity
+        | where TimeGenerated between (_s .. _e)
+        | where OperationNameValue has "Microsoft.Compute" and OperationNameValue has_any ("runCommand/action", "runCommands/write", "runCommands/delete", "extensions/write", "extensions/delete")
+        | where ActivityStatusValue in~ ("Success", "Succeeded")
+        | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(CallerIpAddress))
+        | where array_length(ExIds) == 0 or not(tolower(Caller) in (ExIds))
+        | where not(IocFilter) or TimeGenerated < _s or _isIocIP(CallerIpAddress) or (array_length(IocIds) > 0 and (tolower(Caller) in (IocIds) or Claims has_any (IocIds)))
+        | project TimeGenerated
+        )
+    | summarize Count = count(), LastEvent = max(TimeGenerated)
+    | extend Metric = "Successful VM Run Command and extension operations", Amber = tolong(10), Order = 2
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        AppServiceHTTPLogs
+        | where TimeGenerated between (_s .. _e)
+        | where CsHost has "scm" and CsUriStem has_any ("api/command", "api/processes", "api/vfs", "api/zip", "api/zipdeploy", "DebugConsole", "api/settings", "api/environment", "api/dump", "api/publish", "api/triggeredwebjobs", "api/continuouswebjobs", "webssh")
+        | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(CIp))
+        | where not(IocFilter) or TimeGenerated < _s or _isIocIP(CIp)
+        | project TimeGenerated
+        )
+    | summarize Count = count(), LastEvent = max(TimeGenerated)
+    | extend Metric = "Requests to SCM site command, process and file APIs", Amber = tolong(25), Order = 3
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, pSrc:string, pHost:string, pUser:string, pParent:string, pGrand:string, pParentCmd:string, pImage:string, pPath:string, pCmd:string, pHash:string)[]),
+        (
+        DeviceProcessEvents
+        | where TimeGenerated between (_s .. _e)
+        | where ProcessCommandLine has_any (CiEncoderMarkers) or ProcessCommandLine has_any (CiSecretMarkers) or FolderPath has_any (CiEncoderMarkers) or FolderPath has_any (CiSecretMarkers) or FileName has_any (CiEncoderMarkers) or FileName has_any (CiSecretMarkers) or InitiatingProcessFileName has_any (CiEncoderMarkers) or InitiatingProcessFileName has_any (CiSecretMarkers) or InitiatingProcessParentFileName has_any (CiEncoderMarkers) or InitiatingProcessParentFileName has_any (CiSecretMarkers)
+        | extend pSrc = "Defender for Endpoint", pHost = DeviceName, pUser = strcat(AccountDomain, @"\", AccountName), pParent = tolower(InitiatingProcessFileName), pGrand = tolower(InitiatingProcessParentFileName), pParentCmd = InitiatingProcessCommandLine, pImage = tolower(FileName), pPath = FolderPath, pCmd = ProcessCommandLine, pHash = SHA256
+        | where pCmd has_any (CiEncoderMarkers) and pCmd has_any (CiSecretMarkers)
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        SecurityEvent
+        | where TimeGenerated between (_s .. _e)
+        | where EventID == 4688
+        | where CommandLine has_any (CiEncoderMarkers) or CommandLine has_any (CiSecretMarkers) or NewProcessName has_any (CiEncoderMarkers) or NewProcessName has_any (CiSecretMarkers) or ParentProcessName has_any (CiEncoderMarkers) or ParentProcessName has_any (CiSecretMarkers)
+        | extend pSrc = "Security event 4688", pHost = Computer, pUser = Account, pParent = tolower(tostring(extract(@"([^\\/]+)$", 1, ParentProcessName))), pGrand = "", pParentCmd = "", pImage = tolower(tostring(extract(@"([^\\/]+)$", 1, NewProcessName))), pPath = NewProcessName, pCmd = CommandLine, pHash = ""
+        | where pCmd has_any (CiEncoderMarkers) and pCmd has_any (CiSecretMarkers)
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        Event
+        | where TimeGenerated between (_s .. _e)
+        | where Source == "Microsoft-Windows-Sysmon" and EventID == 1
+        | where EventData has_any (CiEncoderMarkers) or EventData has_any (CiSecretMarkers)
+        | extend pSrc = "Sysmon event 1", pHost = Computer, pUser = tostring(extract(@"<Data Name=""User"">([^<]*)</Data>", 1, EventData)), pPath = tostring(extract(@"<Data Name=""Image"">([^<]*)</Data>", 1, EventData)), pCmd = tostring(extract(@"<Data Name=""CommandLine"">([^<]*)</Data>", 1, EventData)), pParentPath = tostring(extract(@"<Data Name=""ParentImage"">([^<]*)</Data>", 1, EventData)), pParentCmd = tostring(extract(@"<Data Name=""ParentCommandLine"">([^<]*)</Data>", 1, EventData)), pHash = tostring(extract(@"SHA256=([0-9A-Fa-f]+)", 1, EventData))
+        | extend pParent = tolower(tostring(extract(@"([^\\/]+)$", 1, pParentPath))), pGrand = "", pImage = tolower(tostring(extract(@"([^\\/]+)$", 1, pPath)))
+        | where pCmd has_any (CiEncoderMarkers) and pCmd has_any (CiSecretMarkers)
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        Syslog
+        | where TimeGenerated between (_s .. _e)
+        | where SyslogMessage has "type=SYSCALL" and SyslogMessage has_any ("syscall=59", "SYSCALL=execve")
+        | where SyslogMessage has_any (CiEncoderMarkers) or SyslogMessage has_any (CiSecretMarkers)
+        | extend pSrc = "Linux audit SYSCALL execve", pHost = Computer, pUser = coalesce(tostring(extract(@" UID=""([^""]+)""", 1, SyslogMessage)), tostring(extract(@" uid=(\d+)", 1, SyslogMessage))), pParent = "", pGrand = "", pParentCmd = strcat("ppid=", tostring(extract(@" ppid=(\d+)", 1, SyslogMessage))), pImage = tolower(tostring(extract(@" comm=""([^""]+)""", 1, SyslogMessage))), pPath = tostring(extract(@" exe=""([^""]+)""", 1, SyslogMessage)), pCmd = "", pHash = ""
+        | where pCmd has_any (CiEncoderMarkers) and pCmd has_any (CiSecretMarkers)
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        Syslog
+        | where TimeGenerated between (_s .. _e)
+        | where SyslogMessage has "type=EXECVE"
+        | where SyslogMessage has_any (CiEncoderMarkers) or SyslogMessage has_any (CiSecretMarkers)
+        | extend pSrc = "Linux audit EXECVE", pHost = Computer, pUser = "", pParent = "", pGrand = "", pParentCmd = "", pPath = tostring(extract(@" a0=""?([^"" ]+)", 1, SyslogMessage)), pCmd = tostring(extract(@"(a0=.*)$", 1, SyslogMessage)), pHash = ""
+        | extend pImage = tolower(tostring(extract(@"([^/]+)$", 1, pPath)))
+        | where pCmd has_any (CiEncoderMarkers) and pCmd has_any (CiSecretMarkers)
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        )
+    | project TimeGenerated, LogSource = tostring(pSrc), Host = tostring(pHost), Account = tostring(pUser), Parent = tostring(pParent), GrandParent = tostring(pGrand), ParentCmd = tostring(pParentCmd), Image = tostring(pImage), ImagePath = tostring(pPath), Cmd = tostring(pCmd), Sha256 = tostring(pHash)
+    | summarize Count = count(), LastEvent = max(TimeGenerated)
+    | extend Metric = "Build steps that encode secrets or the environment", Amber = tolong(0), Order = 4
+    )
+| extend Level = case(Count == 0, 0, Count <= Amber, 1, 2), LastEventText = iff(isnull(LastEvent), "No event in range", strcat("Last event ", format_datetime(LastEvent, "yyyy-MM-dd HH:mm:ss"), " UTC"))
+| project Order, Metric, Count, Level, LastEventText
+| sort by Order asc

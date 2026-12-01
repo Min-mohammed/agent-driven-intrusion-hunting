@@ -1,0 +1,72 @@
+// HUNT: T2-01 Web or application server process starting shells and tools
+// MITRE ATT&CK: T1505.003, T1059.001, T1059.003, T1059.004
+// PURPOSE: Process creations where the parent is a web or application server worker and the child is a shell or common post-exploitation tool.
+// FINGERPRINT
+// TABLES: DeviceProcessEvents, SecurityEvent, Event, Syslog
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let WebWorkerProcesses = _lst(tolower("{WebWorkerProcesses:escapejson}"));
+let ShellChildProcesses = _lst(tolower("{ShellChildProcesses:escapejson}"));
+let WebServiceAccounts = _lst("{WebServiceAccounts:escapejson}");
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, pSrc:string, pHost:string, pUser:string, pParent:string, pGrand:string, pParentCmd:string, pImage:string, pPath:string, pCmd:string, pHash:string)[]),
+    (
+    DeviceProcessEvents
+    | where TimeGenerated between (_s .. _e)
+    | where ProcessCommandLine has_any (ShellChildProcesses) or FolderPath has_any (ShellChildProcesses) or FileName has_any (ShellChildProcesses) or InitiatingProcessFileName has_any (ShellChildProcesses) or InitiatingProcessParentFileName has_any (ShellChildProcesses)
+    | extend pSrc = "Defender for Endpoint", pHost = DeviceName, pUser = strcat(AccountDomain, @"\", AccountName), pParent = tolower(InitiatingProcessFileName), pGrand = tolower(InitiatingProcessParentFileName), pParentCmd = InitiatingProcessCommandLine, pImage = tolower(FileName), pPath = FolderPath, pCmd = ProcessCommandLine, pHash = SHA256
+    | where pImage in (ShellChildProcesses)
+    | where pParent in (WebWorkerProcesses) or (pSrc startswith "Linux audit SYSCALL" and pUser has_any (WebServiceAccounts))
+    | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+    ),
+    (
+    SecurityEvent
+    | where TimeGenerated between (_s .. _e)
+    | where EventID == 4688
+    | where CommandLine has_any (ShellChildProcesses) or NewProcessName has_any (ShellChildProcesses) or ParentProcessName has_any (ShellChildProcesses)
+    | extend pSrc = "Security event 4688", pHost = Computer, pUser = Account, pParent = tolower(tostring(extract(@"([^\\/]+)$", 1, ParentProcessName))), pGrand = "", pParentCmd = "", pImage = tolower(tostring(extract(@"([^\\/]+)$", 1, NewProcessName))), pPath = NewProcessName, pCmd = CommandLine, pHash = ""
+    | where pImage in (ShellChildProcesses)
+    | where pParent in (WebWorkerProcesses) or (pSrc startswith "Linux audit SYSCALL" and pUser has_any (WebServiceAccounts))
+    | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+    ),
+    (
+    Event
+    | where TimeGenerated between (_s .. _e)
+    | where Source == "Microsoft-Windows-Sysmon" and EventID == 1
+    | where EventData has_any (ShellChildProcesses)
+    | extend pSrc = "Sysmon event 1", pHost = Computer, pUser = tostring(extract(@"<Data Name=""User"">([^<]*)</Data>", 1, EventData)), pPath = tostring(extract(@"<Data Name=""Image"">([^<]*)</Data>", 1, EventData)), pCmd = tostring(extract(@"<Data Name=""CommandLine"">([^<]*)</Data>", 1, EventData)), pParentPath = tostring(extract(@"<Data Name=""ParentImage"">([^<]*)</Data>", 1, EventData)), pParentCmd = tostring(extract(@"<Data Name=""ParentCommandLine"">([^<]*)</Data>", 1, EventData)), pHash = tostring(extract(@"SHA256=([0-9A-Fa-f]+)", 1, EventData))
+    | extend pParent = tolower(tostring(extract(@"([^\\/]+)$", 1, pParentPath))), pGrand = "", pImage = tolower(tostring(extract(@"([^\\/]+)$", 1, pPath)))
+    | where pImage in (ShellChildProcesses)
+    | where pParent in (WebWorkerProcesses) or (pSrc startswith "Linux audit SYSCALL" and pUser has_any (WebServiceAccounts))
+    | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+    ),
+    (
+    Syslog
+    | where TimeGenerated between (_s .. _e)
+    | where SyslogMessage has "type=SYSCALL" and SyslogMessage has_any ("syscall=59", "SYSCALL=execve")
+    | where SyslogMessage has_any (ShellChildProcesses)
+    | extend pSrc = "Linux audit SYSCALL execve", pHost = Computer, pUser = coalesce(tostring(extract(@" UID=""([^""]+)""", 1, SyslogMessage)), tostring(extract(@" uid=(\d+)", 1, SyslogMessage))), pParent = "", pGrand = "", pParentCmd = strcat("ppid=", tostring(extract(@" ppid=(\d+)", 1, SyslogMessage))), pImage = tolower(tostring(extract(@" comm=""([^""]+)""", 1, SyslogMessage))), pPath = tostring(extract(@" exe=""([^""]+)""", 1, SyslogMessage)), pCmd = "", pHash = ""
+    | where pImage in (ShellChildProcesses)
+    | where pParent in (WebWorkerProcesses) or (pSrc startswith "Linux audit SYSCALL" and pUser has_any (WebServiceAccounts))
+    | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+    ),
+    (
+    Syslog
+    | where TimeGenerated between (_s .. _e)
+    | where SyslogMessage has "type=EXECVE"
+    | where SyslogMessage has_any (ShellChildProcesses)
+    | extend pSrc = "Linux audit EXECVE", pHost = Computer, pUser = "", pParent = "", pGrand = "", pParentCmd = "", pPath = tostring(extract(@" a0=""?([^"" ]+)", 1, SyslogMessage)), pCmd = tostring(extract(@"(a0=.*)$", 1, SyslogMessage)), pHash = ""
+    | extend pImage = tolower(tostring(extract(@"([^/]+)$", 1, pPath)))
+    | where pImage in (ShellChildProcesses)
+    | where pParent in (WebWorkerProcesses) or (pSrc startswith "Linux audit SYSCALL" and pUser has_any (WebServiceAccounts))
+    | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+    )
+| project TimeGenerated, LogSource = tostring(pSrc), Host = tostring(pHost), Account = tostring(pUser), Parent = tostring(pParent), GrandParent = tostring(pGrand), ParentCmd = tostring(pParentCmd), Image = tostring(pImage), ImagePath = tostring(pPath), Cmd = tostring(pCmd), Sha256 = tostring(pHash)
+| summarize Executions = count(), DistinctCommands = dcount(Cmd), Commands = make_set(substring(Cmd, 0, 300), 15), Hashes = make_set(Sha256, 5), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Host, LogSource, Parent, Image, Account
+| project Host, ["Log Source"] = LogSource, ["Parent Process"] = iff(isempty(Parent), "Not recorded by this source", Parent), ["Child Process"] = Image, Account, Executions, ["Distinct Commands"] = DistinctCommands, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 15 Commands, 300 chars each"] = strcat_array(Commands, " || "), ["First 5 SHA256"] = strcat_array(Hashes, ", ")
+| extend Severity = iff(["Distinct Commands"] >= 5, "Critical", "High")
+| sort by ["First Seen (UTC)"] asc
+| project-reorder Severity
+| take 100

@@ -1,0 +1,188 @@
+// HUNT: T0-03 Priority sources: present or missing
+// MITRE ATT&CK: TA0005
+// PURPOSE: The sources that matter most for this class of activity, with row counts and first and last event in the selected range.
+// COVERAGE
+// TABLES: OfficeActivity, MicrosoftGraphActivityLogs, AzureDiagnostics, AZKVAuditLogs, StorageBlobLogs, StorageFileLogs, AADServicePrincipalSignInLogs, AADManagedIdentitySignInLogs, AzureActivity, AppServiceHTTPLogs, AGWAccessLogs, W3CIISLog, DeviceProcessEvents, SecurityEvent, Event
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+union
+    (
+    union isfuzzy=true
+        (datatable(Rows:long, FirstEvent:datetime, LastEvent:datetime)[]),
+        (
+        OfficeActivity
+        | where TimeGenerated between (_s .. _e)
+        | summarize Rows = count(), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+        )
+    | summarize Rows = sum(Rows), FirstEvent = min(FirstEvent), LastEvent = max(LastEvent)
+    | extend Order = 0, DataSource = "Unified audit log (OfficeActivity), all workloads", Why = "No record of SharePoint, OneDrive, Exchange or Teams activity without it."
+    ),
+    (
+    union isfuzzy=true
+        (datatable(Rows:long, FirstEvent:datetime, LastEvent:datetime)[]),
+        (
+        OfficeActivity
+        | where TimeGenerated between (_s .. _e)
+        | where Operation == "MailItemsAccessed"
+        | summarize Rows = count(), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+        )
+    | summarize Rows = sum(Rows), FirstEvent = min(FirstEvent), LastEvent = max(LastEvent)
+    | extend Order = 1, DataSource = "Exchange mailbox item access (MailItemsAccessed)", Why = "Shows which mailboxes were read."
+    ),
+    (
+    union isfuzzy=true
+        (datatable(Rows:long, FirstEvent:datetime, LastEvent:datetime)[]),
+        (
+        OfficeActivity
+        | where TimeGenerated between (_s .. _e)
+        | where OfficeWorkload in ("SharePoint", "OneDrive")
+        | summarize Rows = count(), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+        )
+    | summarize Rows = sum(Rows), FirstEvent = min(FirstEvent), LastEvent = max(LastEvent)
+    | extend Order = 2, DataSource = "SharePoint and OneDrive file operations", Why = "Shows file reads and downloads by users and applications."
+    ),
+    (
+    union isfuzzy=true
+        (datatable(Rows:long, FirstEvent:datetime, LastEvent:datetime)[]),
+        (
+        MicrosoftGraphActivityLogs
+        | where TimeGenerated between (_s .. _e)
+        | summarize Rows = count(), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+        )
+    | summarize Rows = sum(Rows), FirstEvent = min(FirstEvent), LastEvent = max(LastEvent)
+    | extend Order = 3, DataSource = "MicrosoftGraphActivityLogs", Why = "HTTP-level Graph requests. Directory enumeration is not visible in the audit log."
+    ),
+    (
+    union isfuzzy=true
+        (datatable(Rows:long, FirstEvent:datetime, LastEvent:datetime)[]),
+        (
+        AzureDiagnostics
+        | where TimeGenerated between (_s .. _e)
+        | where ResourceProvider =~ "MICROSOFT.KEYVAULT"
+        | summarize Rows = count(), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+        ),
+        (
+        AZKVAuditLogs
+        | where TimeGenerated between (_s .. _e)
+        | summarize Rows = count(), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+        )
+    | summarize Rows = sum(Rows), FirstEvent = min(FirstEvent), LastEvent = max(LastEvent)
+    | extend Order = 4, DataSource = "Key Vault data plane (AuditEvent)", Why = "Secret, key and certificate reads. AzureActivity only shows vault management."
+    ),
+    (
+    union isfuzzy=true
+        (datatable(Rows:long, FirstEvent:datetime, LastEvent:datetime)[]),
+        (
+        StorageBlobLogs
+        | where TimeGenerated between (_s .. _e)
+        | summarize Rows = count(), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+        ),
+        (
+        StorageFileLogs
+        | where TimeGenerated between (_s .. _e)
+        | summarize Rows = count(), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+        )
+    | summarize Rows = sum(Rows), FirstEvent = min(FirstEvent), LastEvent = max(LastEvent)
+    | extend Order = 5, DataSource = "Storage data plane (blob and file logs)", Why = "Reads and lists of stored data. AzureActivity only shows key listing and account changes."
+    ),
+    (
+    union isfuzzy=true
+        (datatable(Rows:long, FirstEvent:datetime, LastEvent:datetime)[]),
+        (
+        AADServicePrincipalSignInLogs
+        | where TimeGenerated between (_s .. _e)
+        | summarize Rows = count(), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+        )
+    | summarize Rows = sum(Rows), FirstEvent = min(FirstEvent), LastEvent = max(LastEvent)
+    | extend Order = 6, DataSource = "Service principal sign-ins", Why = "Application-only sign-ins with the credential key ID used."
+    ),
+    (
+    union isfuzzy=true
+        (datatable(Rows:long, FirstEvent:datetime, LastEvent:datetime)[]),
+        (
+        AADManagedIdentitySignInLogs
+        | where TimeGenerated between (_s .. _e)
+        | summarize Rows = count(), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+        )
+    | summarize Rows = sum(Rows), FirstEvent = min(FirstEvent), LastEvent = max(LastEvent)
+    | extend Order = 7, DataSource = "Managed identity sign-ins", Why = "Token issuance for managed identities."
+    ),
+    (
+    union isfuzzy=true
+        (datatable(Rows:long, FirstEvent:datetime, LastEvent:datetime)[]),
+        (
+        AzureActivity
+        | where TimeGenerated between (_s .. _e)
+        | summarize Rows = count(), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+        )
+    | summarize Rows = sum(Rows), FirstEvent = min(FirstEvent), LastEvent = max(LastEvent)
+    | extend Order = 8, DataSource = "Azure control plane (AzureActivity)", Why = "Management operations. No reads, no request bodies, no command text."
+    ),
+    (
+    union isfuzzy=true
+        (datatable(Rows:long, FirstEvent:datetime, LastEvent:datetime)[]),
+        (
+        AppServiceHTTPLogs
+        | where TimeGenerated between (_s .. _e)
+        | summarize Rows = count(), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+        )
+    | summarize Rows = sum(Rows), FirstEvent = min(FirstEvent), LastEvent = max(LastEvent)
+    | extend Order = 9, DataSource = "App Service HTTP logs", Why = "Requests that reach an App Service, including ones that bypass the edge."
+    ),
+    (
+    union isfuzzy=true
+        (datatable(Rows:long, FirstEvent:datetime, LastEvent:datetime)[]),
+        (
+        AzureDiagnostics
+        | where TimeGenerated between (_s .. _e)
+        | where Category in~ ("FrontDoorAccessLog", "FrontdoorAccessLog", "ApplicationGatewayAccessLog")
+        | summarize Rows = count(), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+        ),
+        (
+        AGWAccessLogs
+        | where TimeGenerated between (_s .. _e)
+        | summarize Rows = count(), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+        )
+    | summarize Rows = sum(Rows), FirstEvent = min(FirstEvent), LastEvent = max(LastEvent)
+    | extend Order = 10, DataSource = "Edge access logs (Front Door, Application Gateway)", Why = "Requests through the edge; Front Door also records the socket IP."
+    ),
+    (
+    union isfuzzy=true
+        (datatable(Rows:long, FirstEvent:datetime, LastEvent:datetime)[]),
+        (
+        W3CIISLog
+        | where TimeGenerated between (_s .. _e)
+        | summarize Rows = count(), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+        )
+    | summarize Rows = sum(Rows), FirstEvent = min(FirstEvent), LastEvent = max(LastEvent)
+    | extend Order = 11, DataSource = "On-premises IIS logs", Why = "Requests to on-premises and IaaS web servers."
+    ),
+    (
+    union isfuzzy=true
+        (datatable(Rows:long, FirstEvent:datetime, LastEvent:datetime)[]),
+        (
+        DeviceProcessEvents
+        | where TimeGenerated between (_s .. _e)
+        | where isnotempty(ProcessCommandLine)
+        | summarize Rows = count(), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+        ),
+        (
+        SecurityEvent
+        | where TimeGenerated between (_s .. _e)
+        | where EventID == 4688
+        | where isnotempty(CommandLine)
+        | summarize Rows = count(), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+        ),
+        (
+        Event
+        | where TimeGenerated between (_s .. _e)
+        | where Source == "Microsoft-Windows-Sysmon" and EventID == 1
+        | summarize Rows = count(), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+        )
+    | summarize Rows = sum(Rows), FirstEvent = min(FirstEvent), LastEvent = max(LastEvent)
+    | extend Order = 12, DataSource = "Process creation with command line", Why = "What was run on hosts."
+    )
+| extend State = iff(Rows == 0, "Missing: no rows in the selected range", "Present")
+| project Order, ["Data Source"] = DataSource, State, Rows, ["First Event (UTC)"] = format_datetime(FirstEvent, "yyyy-MM-dd HH:mm:ss"), ["Last Event (UTC)"] = format_datetime(LastEvent, "yyyy-MM-dd HH:mm:ss"), ["Why It Matters"] = Why
+| sort by Order asc
+| project-away Order

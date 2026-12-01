@@ -1,0 +1,62 @@
+// HUNT: T10-12 Hosts that reach model endpoints together with search or messaging services, or send the tooling client string outbound
+// MITRE ATT&CK: T1071.001, T1102, T1588.007
+// PURPOSE: Hosts whose connections, DNS queries or proxy records reached two or more of: a model endpoint, a search or lookup service, a messaging service, or a client string published for the tooling sent outbound.
+// FINGERPRINT
+// TABLES: DeviceNetworkEvents, CommonSecurityLog, DnsEvents, ASimDnsActivityLogs, AZFWApplicationRule
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let ToolUserAgentMarkers = _lst("{ToolUserAgentMarkers:escapejson}");
+let SecondSignalUserAgents = _lst("{SecondSignalUserAgents:escapejson}");
+let WafProducts = _lst("{WafProducts:escapejson}");
+let LlmApiDomains = _lst("{LlmApiDomains:escapejson}");
+let ApprovedAiHosts = _lst(tolower("{ApprovedAiHosts:escapejson}"));
+let ReportedInfraDomains = _lst(tolower("{ReportedInfraDomains:escapejson}"));
+let AgentSearchDomains = _lst(tolower("{AgentSearchDomains:escapejson}"));
+let AgentMessagingDomains = _lst(tolower("{AgentMessagingDomains:escapejson}"));
+let EgressAll = array_concat(LlmApiDomains, AgentSearchDomains, AgentMessagingDomains);
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Host:string, Evidence:string, Destination:string, Ua:string)[]),
+    (
+    DeviceNetworkEvents
+    | where TimeGenerated between (_s .. _e)
+    | where RemoteUrl has_any (EgressAll)
+    | project TimeGenerated, Host = tolower(tostring(DeviceName)), Evidence = "Endpoint network connection", Destination = tostring(RemoteUrl), Ua = ""
+    ),
+    (
+    CommonSecurityLog
+    | where TimeGenerated between (_s .. _e)
+    | where not(DeviceProduct has_any (WafProducts) or DeviceVendor has_any (WafProducts))
+    | where DestinationHostName has_any (EgressAll) or RequestURL has_any (EgressAll) or RequestClientApplication has_any (ToolUserAgentMarkers) or RequestClientApplication has_any (SecondSignalUserAgents)
+    | project TimeGenerated, Host = tolower(tostring(SourceIP)), Evidence = strcat("Proxy or firewall: ", DeviceVendor, " ", DeviceProduct), Destination = tostring(coalesce(DestinationHostName, RequestURL)), Ua = tostring(RequestClientApplication)
+    ),
+    (
+    DnsEvents
+    | where TimeGenerated between (_s .. _e)
+    | where Name has_any (EgressAll)
+    | project TimeGenerated, Host = tolower(tostring(ClientIP)), Evidence = "DNS query (DnsEvents)", Destination = tostring(Name), Ua = ""
+    ),
+    (
+    ASimDnsActivityLogs
+    | where TimeGenerated between (_s .. _e)
+    | where DnsQuery has_any (EgressAll)
+    | project TimeGenerated, Host = tolower(tostring(coalesce(SrcHostname, SrcIpAddr))), Evidence = "DNS query (ASIM)", Destination = tostring(DnsQuery), Ua = ""
+    ),
+    (
+    AZFWApplicationRule
+    | where TimeGenerated between (_s .. _e)
+    | where Fqdn has_any (EgressAll)
+    | project TimeGenerated, Host = tolower(tostring(SourceIp)), Evidence = strcat("Azure Firewall application rule: ", Action), Destination = tostring(Fqdn), Ua = ""
+    )
+| where not(Host in (ApprovedAiHosts))
+| extend Domain = tolower(tostring(extract(@"(?:https?://)?([^/:\s]+)", 1, Destination)))
+| extend Category = case(Ua has_any (ToolUserAgentMarkers), "Tool client string sent outbound", Ua has_any (SecondSignalUserAgents), "Second-signal client string sent outbound", Domain has_any (AgentSearchDomains), "Search or lookup service", Domain has_any (AgentMessagingDomains), "Messaging service", Domain has_any (LlmApiDomains), "Model endpoint", "")
+| where isnotempty(Category)
+| summarize Events = count(), Kinds = dcount(Category), ServiceKinds = dcountif(Category, not(Category has "client")), KindList = make_set(Category, 4), Domains = make_set(Domain, 15), Sources = make_set(Evidence, 3), Reported = countif(Domain has_any (ReportedInfraDomains)), ToolStrings = countif(Category startswith "Tool client"), SecondSignal = countif(Category startswith "Second-signal"), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Host, Day = bin(TimeGenerated, 1d)
+| where Kinds >= 2 or ToolStrings > 0
+| project Host, ["Day (UTC)"] = format_datetime(Day, "yyyy-MM-dd"), ["Kinds Of Service Reached"] = ServiceKinds, ["Kinds Reached"] = strcat_array(KindList, ", "), ["Contacts With Reported Domains"] = Reported, ["Tool Client String Events"] = ToolStrings, ["Second-Signal Client String Events"] = SecondSignal, Events, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), Evidence = strcat_array(Sources, ", "), ["First 15 Domains"] = strcat_array(Domains, ", ")
+| extend Severity = case(["Contacts With Reported Domains"] > 0 or ["Tool Client String Events"] > 0 or ["Kinds Of Service Reached"] >= 3, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Kinds Of Service Reached"] desc, Events desc
+| project-reorder Severity
+| take 100

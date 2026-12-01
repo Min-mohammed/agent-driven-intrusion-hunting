@@ -1,0 +1,34 @@
+// HUNT: T3-11 LSASS process access
+// MITRE ATT&CK: T1003.001
+// PURPOSE: Processes that opened the LSASS process, from Sysmon event 10 and Defender for Endpoint, excluding the listed expected processes.
+// FINGERPRINT
+// TABLES: Event, DeviceEvents
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let LsassAccessExclusions = _lst(tolower("{LsassAccessExclusions:escapejson}"));
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Host:string, SourceProcess:string, Account:string, Access:string, LogSource:string)[]),
+    (
+    Event
+    | where TimeGenerated between (_s .. _e)
+    | where Source == "Microsoft-Windows-Sysmon" and EventID == 10
+    | where EventData has "lsass.exe"
+    | extend TargetImage = tostring(extract(@"<Data Name=""TargetImage"">([^<]*)</Data>", 1, EventData))
+    | where TargetImage endswith "lsass.exe"
+    | project TimeGenerated, Host = tostring(Computer), SourceProcess = tolower(tostring(extract(@"<Data Name=""SourceImage"">([^<]*)</Data>", 1, EventData))), Account = tostring(extract(@"<Data Name=""SourceUser"">([^<]*)</Data>", 1, EventData)), Access = tostring(extract(@"<Data Name=""GrantedAccess"">([^<]*)</Data>", 1, EventData)), LogSource = "Sysmon event 10"
+    ),
+    (
+    DeviceEvents
+    | where TimeGenerated between (_s .. _e)
+    | where ActionType == "OpenProcessApiCall"
+    | where FileName =~ "lsass.exe"
+    | project TimeGenerated, Host = tostring(DeviceName), SourceProcess = tolower(iff(InitiatingProcessFolderPath endswith InitiatingProcessFileName, InitiatingProcessFolderPath, strcat(InitiatingProcessFolderPath, @"\", InitiatingProcessFileName))), Account = tostring(InitiatingProcessAccountName), Access = tostring(parse_json(tostring(AdditionalFields)).DesiredAccess), LogSource = "Defender for Endpoint OpenProcessApiCall"
+    )
+| extend SourceName = tostring(extract(@"([^\\/]+)$", 1, SourceProcess))
+| where SourceName !in (LsassAccessExclusions)
+| summarize Events = count(), Hosts = dcount(Host), HostSet = make_set(Host, 20), AccessMasks = make_set(Access, 8), Accounts = make_set(Account, 5), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by SourceProcess, LogSource
+| project ["Source Process"] = SourceProcess, ["Log Source"] = LogSource, Events, ["Distinct Hosts"] = Hosts, ["Access Masks"] = strcat_array(AccessMasks, ", "), Accounts = strcat_array(Accounts, ", "), ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 20 Hosts"] = strcat_array(HostSet, ", ")
+| sort by ["Distinct Hosts"] asc, Events asc
+| take 100

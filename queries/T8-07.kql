@@ -1,0 +1,45 @@
+// HUNT: T8-07 File hash sweep across process, file and Sysmon events
+// MITRE ATT&CK: T1204, T1105, T1036
+// PURPOSE: Processes and files matching suspect SHA-256 hashes (including watchlist hashes) or publicly reported payload and loader SHA-256 hashes, according to Sweep scope.
+// IOC-DRIVEN
+// TABLES: DeviceProcessEvents, DeviceFileEvents, Event
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectFileHashes = _arr(_i.sha);
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let ReportedFileHashes = _lst(tolower("{ReportedFileHashes:escapejson}"));
+let _mode = "{SweepScope}";
+let _sus = iff(_mode == "reported", dynamic([]), SuspectFileHashes);
+let _rep = iff(_mode == "suspect", dynamic([]), ReportedFileHashes);
+let _all = set_union(_sus, _rep);
+let HasAnyHash = array_length(_all) > 0;
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Source:string, Host:string, Account:string, FileName:string, Folder:string, Sha256:string, Cmd:string)[]),
+    (
+    DeviceProcessEvents
+    | where TimeGenerated between (_s .. _e)
+    | where HasAnyHash and tolower(SHA256) in (_all)
+    | project TimeGenerated, Source = "Endpoint process (DeviceProcessEvents)", Host = tostring(DeviceName), Account = tostring(AccountName), FileName = tostring(FileName), Folder = tostring(FolderPath), Sha256 = tolower(tostring(SHA256)), Cmd = substring(tostring(ProcessCommandLine), 0, 260)
+    ),
+    (
+    DeviceFileEvents
+    | where TimeGenerated between (_s .. _e)
+    | where HasAnyHash and tolower(SHA256) in (_all)
+    | project TimeGenerated, Source = "Endpoint file (DeviceFileEvents)", Host = tostring(DeviceName), Account = tostring(InitiatingProcessAccountName), FileName = tostring(FileName), Folder = tostring(FolderPath), Sha256 = tolower(tostring(SHA256)), Cmd = substring(tostring(InitiatingProcessCommandLine), 0, 260)
+    ),
+    (
+    Event
+    | where TimeGenerated between (_s .. _e)
+    | where HasAnyHash and Source == "Microsoft-Windows-Sysmon" and EventID == 1
+    | extend Sha256 = tolower(tostring(extract(@"SHA256=([0-9A-Fa-f]{64})", 1, EventData)))
+    | where Sha256 in (_all)
+    | project TimeGenerated, Source = "Sysmon process (Event 1)", Host = tostring(Computer), Account = tostring(extract(@"<Data Name=""User"">([^<]*)</Data>", 1, EventData)), FileName = tostring(extract(@"([^\\/]+)$", 1, tostring(extract(@"<Data Name=""Image"">([^<]*)</Data>", 1, EventData)))), Folder = tostring(extract(@"<Data Name=""Image"">([^<]*)</Data>", 1, EventData)), Sha256, Cmd = substring(tostring(extract(@"<Data Name=""CommandLine"">([^<]*)</Data>", 1, EventData)), 0, 260)
+    )
+| extend MatchSource = case(Sha256 in (_sus) and Sha256 in (_rep), "Suspect and publicly reported", Sha256 in (_sus), "Suspect hash list", "Publicly reported hash list")
+| summarize Events = count(), Sources = make_set(Source, 4), Accounts = make_set_if(Account, isnotempty(Account), 5), Files = make_set(FileName, 10), Folders = make_set(Folder, 6), Cmds = make_set_if(Cmd, isnotempty(Cmd), 5), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Host, Sha256, MatchSource
+| project Host, ["SHA-256"] = Sha256, ["Match Source"] = MatchSource, Events, Sources = strcat_array(Sources, ", "), Accounts = strcat_array(Accounts, ", "), ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 10 File Names"] = strcat_array(Files, ", "), ["First 6 Paths"] = strcat_array(Folders, ", "), ["First 5 Commands"] = strcat_array(Cmds, " || ")
+| sort by ["First Seen (UTC)"] asc
+| take 200

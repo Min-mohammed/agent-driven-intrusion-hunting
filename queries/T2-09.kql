@@ -1,0 +1,31 @@
+// HUNT: T2-09 Data Factory pipeline runs and outcomes
+// MITRE ATT&CK: T1651, T1648
+// PURPOSE: Actual pipeline run outcomes from the Data Factory diagnostic logs, with pipelines that were not seen in the baseline window flagged.
+// FINGERPRINT
+// TABLES: ADFPipelineRun, ADFActivityRun
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let _b = _s - coalesce(toint("{BaselineDays}"), 30) * 1d;
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let Runs = union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Factory:string, PipelineName:string, RunId:string, Status:string)[]),
+    (
+    ADFPipelineRun
+    | where TimeGenerated between (_b .. _e)
+    | project TimeGenerated, Factory = tostring(_ResourceId), PipelineName = tostring(PipelineName), RunId = tostring(RunId), Status = tostring(Status)
+    );
+let Acts = union isfuzzy=true
+    (datatable(Factory:string, PipelineName:string, ActivityTypes:dynamic, Errors:dynamic)[]),
+    (
+    ADFActivityRun
+    | where TimeGenerated between (_s .. _e)
+    | summarize ActivityTypes = make_set(ActivityType, 15), Errors = make_set_if(substring(ErrorMessage, 0, 200), isnotempty(ErrorMessage), 5) by Factory = tostring(_ResourceId), PipelineName = tostring(PipelineName)
+    );
+Runs
+| summarize FirstEver = min(TimeGenerated), Runs = dcountif(RunId, TimeGenerated >= _s), Succeeded = dcountif(RunId, TimeGenerated >= _s and Status == "Succeeded"), Failed = dcountif(RunId, TimeGenerated >= _s and Status == "Failed"), Cancelled = dcountif(RunId, TimeGenerated >= _s and Status in ("Cancelled", "Canceling")), LastSeen = max(TimeGenerated) by Factory, PipelineName
+| where Runs > 0
+| join kind=leftouter Acts on Factory, PipelineName
+| project Factory, Pipeline = PipelineName, ["New In Range"] = FirstEver >= _s, Runs, Succeeded, Failed, Cancelled, ["First Seen (UTC)"] = format_datetime(FirstEver, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["Activity Types"] = tostring(ActivityTypes), ["First 5 Errors"] = tostring(Errors)
+| sort by ["New In Range"] desc, Runs desc
+| extend ["New In Range"] = iff(["New In Range"] == true, "Yes", "No")
+| take 100

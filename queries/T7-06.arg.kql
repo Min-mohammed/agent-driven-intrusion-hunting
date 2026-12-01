@@ -1,0 +1,5 @@
+resources
+| where type =~ 'microsoft.keyvault/vaults'
+| project ['Key Vault'] = name, ['Resource Group'] = resourceGroup, ['Subscription ID'] = subscriptionId, ['Soft Delete'] = iff(tobool(properties.enableSoftDelete) == false, 'Disabled', 'Enabled'), ['Purge Protection'] = iff(tobool(properties.enablePurgeProtection) == true, 'Enabled', 'Not enabled'), ['Authorization Model'] = iff(tobool(properties.enableRbacAuthorization) == true, 'Azure RBAC', 'Access policies'), ['Access Policy Entries'] = array_length(properties.accessPolicies), ['Public Network Access'] = tostring(properties.publicNetworkAccess), ['Default Network Action'] = tostring(properties.networkAcls.defaultAction), ['Resource ID'] = id
+| order by ['Purge Protection'] desc, ['Key Vault'] asc
+| limit 1000

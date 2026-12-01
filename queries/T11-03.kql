@@ -1,0 +1,45 @@
+// HUNT: T11-03 Log searches across many log groups, or with secret-like filter patterns
+// MITRE ATT&CK: T1552.001, T1530
+// PURPOSE: Identities that searched or read log events across many log groups in 10 minutes, or used a filter pattern that looks for keys, passwords or tokens.
+// FINGERPRINT
+// TABLES: AWSCloudTrail
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let AwsLogGroupsMin = coalesce(toint("{AwsLogGroupsMin}"), 5);
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Identity:string, IP:string, UA:string, Src:string, Name:string, Err:string, Req:string, Account:string, EventId:string)[]),
+    (
+    AWSCloudTrail
+    | where TimeGenerated between (_s .. _e)
+    | where EventSource == "logs.amazonaws.com"
+    | where EventName in ("FilterLogEvents", "GetLogEvents", "StartQuery")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(SourceIpAddress))
+    | where array_length(ExIds) == 0 or not(tolower(UserIdentityArn) in (ExIds) or tolower(UserIdentityUserName) in (ExIds) or tolower(UserIdentityAccessKeyId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(SourceIpAddress) or (array_length(IocIds) > 0 and (tolower(UserIdentityArn) in (IocIds) or tolower(UserIdentityUserName) in (IocIds) or tolower(UserIdentityAccessKeyId) in (IocIds)))
+    | project TimeGenerated, Identity = tostring(UserIdentityArn), IP = tostring(SourceIpAddress), UA = tostring(UserAgent), Src = tostring(EventSource), Name = tostring(EventName), Err = tostring(ErrorCode), Req = tostring(RequestParameters), Account = tostring(RecipientAccountId), EventId = tostring(AwsEventId)
+    )
+| extend R = parse_json(Req)
+| extend LogGroup = tostring(coalesce(R.logGroupName, R.logGroupIdentifier, R.logGroupNames, R.logGroupIdentifiers)), Pattern = tostring(coalesce(R.filterPattern, R.queryString))
+| extend SecretLike = Pattern matches regex @"(?i)\bAKIA|aws_secret|passw|secret|\btokens?\b|api[_-]?key|private.key"
+| summarize Groups = dcountif(LogGroup, isnotempty(LogGroup)), Calls = count(), SecretSearches = countif(SecretLike), Patterns = strcat_array(make_set_if(substring(Pattern, 0, 120), SecretLike, 5), " | "), IPs = strcat_array(make_set(IP, 5), ", "), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Identity, Account, bin(TimeGenerated, 10m)
+| where Groups >= AwsLogGroupsMin or SecretSearches > 0
+| summarize Windows = count(), Calls = sum(Calls), SecretSearches = sum(SecretSearches), Patterns = make_set_if(Patterns, isnotempty(Patterns), 5), FirstSeen = min(FirstSeen), LastSeen = max(LastSeen), arg_max(Groups, IPs) by Identity, Account
+| project Identity, ["Account ID"] = Account, ["Windows Matching"] = Windows, ["Peak Log Groups In 10 Minutes"] = Groups, Calls, ["Secret-like Searches"] = SecretSearches, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["Source Addresses In Peak Window"] = IPs, ["First 5 Secret-like Patterns By Window"] = strcat_array(Patterns, " | ")
+| extend Severity = iff(["Secret-like Searches"] > 0, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Secret-like Searches"] desc, ["Peak Log Groups In 10 Minutes"] desc
+| project-reorder Severity
+| take 100

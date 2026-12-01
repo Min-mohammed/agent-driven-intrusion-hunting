@@ -1,0 +1,17 @@
+// HUNT: T0-09 Daily ingestion by table in MB: look for gaps that overlap the suspected activity
+// MITRE ATT&CK: TA0005, T1562.008
+// PURPOSE: Daily ingested volume for the core and high-value tables, from the Usage table.
+// COVERAGE
+// TABLES: Usage
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, DataType:string, Quantity:real)[]),
+    (
+    Usage
+    | where TimeGenerated between (_s .. _e)
+    | where DataType in ("SigninLogs", "AADServicePrincipalSignInLogs", "AADManagedIdentitySignInLogs", "AuditLogs", "MicrosoftGraphActivityLogs", "AzureActivity", "AzureDiagnostics", "AZKVAuditLogs", "AGWAccessLogs", "AppServiceHTTPLogs", "W3CIISLog", "StorageBlobLogs", "OfficeActivity", "DeviceProcessEvents", "DeviceNetworkEvents", "DeviceFileEvents", "SecurityEvent")
+    | project TimeGenerated, DataType = tostring(DataType), Quantity = toreal(Quantity)
+    )
+| summarize IngestedMB = round(sum(Quantity), 2) by bin(TimeGenerated, 1d), DataType
+| sort by TimeGenerated asc

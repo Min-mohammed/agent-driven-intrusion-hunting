@@ -1,0 +1,29 @@
+// HUNT: T10-09 Risky AI agents and agent risk detections (Microsoft Entra ID Protection)
+// MITRE ATT&CK: T1078.004
+// PURPOSE: Latest risk state per agent and each agent risk detection in the baseline and hunt window.
+// FINGERPRINT
+// TABLES: AADRiskyAgents, AADAgentRiskEvents
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let _b = _s - coalesce(toint("{BaselineDays}"), 30) * 1d;
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+union isfuzzy=true
+    (datatable(LastUpdated:datetime, Source:string, Agent:string, AgentId:string, IdentityType:string, RiskLevel:string, RiskState:string, RiskDetail:string, Detail:string)[]),
+    (
+    AADRiskyAgents
+    | where TimeGenerated between (_b .. _e)
+    | summarize arg_max(TimeGenerated, AgentDisplayName, IdentityType, RiskLevel, RiskState, RiskDetail, RiskLastModifiedDateTime, IsEnabled, IsDeleted) by Id
+    | project LastUpdated = RiskLastModifiedDateTime, Source = "Risky agent: latest state", Agent = tostring(AgentDisplayName), AgentId = tostring(Id), IdentityType = tostring(IdentityType), RiskLevel = tostring(RiskLevel), RiskState = tostring(RiskState), RiskDetail = tostring(RiskDetail), Detail = strcat("enabled=", tostring(IsEnabled), " deleted=", tostring(IsDeleted))
+    ),
+    (
+    AADAgentRiskEvents
+    | where TimeGenerated between (_b .. _e)
+    | summarize arg_max(TimeGenerated, AgentDisplayName, AgentId, IdentityType, RiskLevel, RiskState, RiskDetail, RiskEventType, RiskEvidence, AdditionalInfo, DetectedDateTime) by Id
+    | project LastUpdated = DetectedDateTime, Source = strcat("Risk detection: ", RiskEventType), Agent = tostring(AgentDisplayName), AgentId = tostring(AgentId), IdentityType = tostring(IdentityType), RiskLevel = tostring(RiskLevel), RiskState = tostring(RiskState), RiskDetail = tostring(RiskDetail), Detail = substring(strcat(RiskEvidence, " ", AdditionalInfo), 0, 500)
+    )
+| where Source startswith "Risk detection" or RiskState !in~ ("none", "remediated", "dismissed", "confirmedSafe")
+| project ["Last Updated (UTC)"] = format_datetime(LastUpdated, "yyyy-MM-dd HH:mm:ss"), Source, Agent, ["Agent ID"] = AgentId, ["Identity Type"] = IdentityType, ["Risk Level"] = RiskLevel, ["Risk State"] = RiskState, ["Risk Detail"] = RiskDetail, ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastUpdated > ContainmentTime, "Yes", "No"), Detail
+| extend Severity = case(["Risk State"] in~ ("remediated", "dismissed", "confirmedSafe"), "Low", ["Risk State"] =~ "confirmedCompromised", "Critical", ["Risk Level"] =~ "high", "High", ["Risk Level"] =~ "medium", "Medium", "Low")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Last Updated (UTC)"] desc
+| project-reorder Severity
+| take 500

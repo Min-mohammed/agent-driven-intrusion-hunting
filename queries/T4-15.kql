@@ -1,0 +1,35 @@
+// HUNT: T4-15 One Microsoft Graph access token used from several addresses
+// MITRE ATT&CK: T1528, T1550.001
+// PURPOSE: Graph access tokens that were presented from more than one source address, with the paths called and whether writes succeeded.
+// FINGERPRINT
+// TABLES: MicrosoftGraphActivityLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let MultiTok = union isfuzzy=true
+    (datatable(TokenId:string)[]),
+    (
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated between (_s .. _e)
+    | where isnotempty(UniqueTokenId) and isnotempty(IPAddress)
+    | summarize DistinctIPs = dcount(tostring(IPAddress)) by TokenId = tostring(UniqueTokenId)
+    | where DistinctIPs > 1
+    | project TokenId
+    );
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, AppId:string, Identity:string, IP:string, TokenId:string, Method:string, Path:string, Status:int)[]),
+    (
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated between (_s .. _e)
+    | where isnotempty(UniqueTokenId) and tostring(UniqueTokenId) in (MultiTok)
+    | project TimeGenerated, AppId = tolower(tostring(AppId)), Identity = tolower(tostring(coalesce(ServicePrincipalId, UserId))), IP = tostring(IPAddress), TokenId = tostring(UniqueTokenId), Method = tostring(RequestMethod), Path = replace_regex(replace_regex(replace_regex(replace_regex(replace_regex(tolower(tostring(split(RequestUri, "?")[0])), @"^https?://[^/]+", ""), @"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "ID"), @"/(users|groups|sites|drives|items|messages|mailfolders|teams|chats|channels)/[^/]+", @"/\1/ID"), @"\([^)]*\)", "(ID)"), @":/.*$", ":PATH"), Status = toint(ResponseStatusCode)
+    )
+| summarize Requests = count(), DistinctIPs = dcountif(IP, isnotempty(IP)), IPs = make_set_if(IP, isnotempty(IP), 10), Writes = countif(Method in ("POST", "PATCH", "PUT", "DELETE") and Status between (200 .. 299)), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Paths = make_set(Path, 10) by AppId, Identity, TokenId
+| where DistinctIPs > 1
+| extend IpText = strcat_array(IPs, ", ")
+| extend DualStack = DistinctIPs == 2 and IpText matches regex @"\d+\.\d+\.\d+\.\d+" and IpText matches regex ":"
+| project ["App ID"] = AppId, ["Identity Object ID"] = Identity, ["Token ID"] = TokenId, Assessment = iff(DualStack, "One IPv4 and one IPv6 address: consistent with a dual-stack client", "Several addresses for one token: consistent with token replay"), ["Distinct Addresses"] = DistinctIPs, Requests, ["Successful Writes"] = Writes, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 10 Addresses"] = IpText, ["First 10 Paths"] = strcat_array(Paths, " | ")
+| extend Severity = case(Assessment startswith "Several" and ["Successful Writes"] > 0, "High", Assessment startswith "Several" or ["Successful Writes"] > 0, "Medium", "Low")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Successful Writes"] desc, ["Distinct Addresses"] desc
+| project-reorder Severity
+| take 100

@@ -1,0 +1,27 @@
+// HUNT: T10-11 Hosts listening on agent console ports
+// MITRE ATT&CK: T1071.001, T1588.002
+// PURPOSE: Listening sockets opened on the ports in the agent console ports list, per host and process.
+// FINGERPRINT
+// TABLES: DeviceNetworkEvents
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let AgentRuntimeMarkers = _lst("{AgentRuntimeMarkers:escapejson}");
+let AgentConsolePorts = _lst("{AgentConsolePorts:escapejson}");
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Host:string, Port:string, Process:string, Cmd:string, Account:string)[]),
+    (
+    DeviceNetworkEvents
+    | where TimeGenerated between (_s .. _e)
+    | where ActionType == "ListeningConnectionCreated"
+    | where tostring(LocalPort) in (AgentConsolePorts)
+    | project TimeGenerated, Host = tostring(DeviceName), Port = tostring(LocalPort), Process = tolower(tostring(InitiatingProcessFileName)), Cmd = substring(tostring(InitiatingProcessCommandLine), 0, 300), Account = tostring(InitiatingProcessAccountName)
+    )
+| summarize Events = count(), Cmds = make_set(Cmd, 5), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Host, Port, Process, Account
+| extend CmdText = strcat_array(Cmds, " | ")
+| project Host, Port, Process, Account, ["Runtime Marker In Command Line"] = iff(CmdText has_any (AgentRuntimeMarkers), "Yes", "No"), Events, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 5 Command Lines"] = CmdText
+| extend Severity = iff(["Runtime Marker In Command Line"] == "Yes", "High", "Low")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Runtime Marker In Command Line"] desc, Events desc
+| project-reorder Severity
+| take 200

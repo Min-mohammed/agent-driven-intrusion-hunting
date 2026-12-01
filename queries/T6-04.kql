@@ -1,0 +1,56 @@
+// HUNT: T6-04 Storage list and read bursts with account key or SAS
+// MITRE ATT&CK: T1530, T1619
+// PURPOSE: Five-minute windows in which one address listed or read many blobs or files using an account key or SAS.
+// FINGERPRINT
+// TABLES: StorageBlobLogs, StorageFileLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let HasIPs = array_length(SuspectIPs) > 0;
+let StorageBurstOps = coalesce(toint("{StorageBurstOps}"), 100);
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Service:string, Account:string, Operation:string, AuthType:string, IP:string, Status:int, ObjectKey:string, RespBytes:long, ReqBytes:long, UserAgent:string, Requester:string)[]),
+    (
+    StorageBlobLogs
+    | where TimeGenerated between (_s .. _e)
+    | where AuthenticationType has_any ("AccountKey", "SAS", "Key", "DelegationSas")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(iff(CallerIpAddress startswith "[", tostring(extract(@"^\[([^\]]+)\]", 1, CallerIpAddress)), tostring(split(CallerIpAddress, ":")[0]))))
+    | where array_length(ExIds) == 0 or not(tolower(RequesterAppId) in (ExIds) or tolower(RequesterObjectId) in (ExIds) or tolower(RequesterUpn) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(iff(CallerIpAddress startswith "[", tostring(extract(@"^\[([^\]]+)\]", 1, CallerIpAddress)), tostring(split(CallerIpAddress, ":")[0]))) or (array_length(IocIds) > 0 and (tolower(RequesterAppId) in (IocIds) or tolower(RequesterObjectId) in (IocIds) or tolower(RequesterUpn) in (IocIds)))
+    | project TimeGenerated, Service = "Blob", Account = tostring(AccountName), Operation = tostring(OperationName), AuthType = tostring(AuthenticationType), IP = iff(CallerIpAddress startswith "[", tostring(extract(@"^\[([^\]]+)\]", 1, CallerIpAddress)), tostring(split(CallerIpAddress, ":")[0])), Status = toint(StatusCode), ObjectKey = tostring(ObjectKey), RespBytes = tolong(ResponseBodySize), ReqBytes = tolong(RequestBodySize), UserAgent = tostring(UserAgentHeader), Requester = tostring(coalesce(RequesterUpn, RequesterAppId, RequesterObjectId))
+    ),
+    (
+    StorageFileLogs
+    | where TimeGenerated between (_s .. _e)
+    | where AuthenticationType has_any ("AccountKey", "SAS", "Key", "DelegationSas")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(iff(CallerIpAddress startswith "[", tostring(extract(@"^\[([^\]]+)\]", 1, CallerIpAddress)), tostring(split(CallerIpAddress, ":")[0]))))
+    | where array_length(ExIds) == 0 or not(tolower(RequesterAppId) in (ExIds) or tolower(RequesterObjectId) in (ExIds) or tolower(RequesterUpn) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(iff(CallerIpAddress startswith "[", tostring(extract(@"^\[([^\]]+)\]", 1, CallerIpAddress)), tostring(split(CallerIpAddress, ":")[0]))) or (array_length(IocIds) > 0 and (tolower(RequesterAppId) in (IocIds) or tolower(RequesterObjectId) in (IocIds) or tolower(RequesterUpn) in (IocIds)))
+    | project TimeGenerated, Service = "File", Account = tostring(AccountName), Operation = tostring(OperationName), AuthType = tostring(AuthenticationType), IP = iff(CallerIpAddress startswith "[", tostring(extract(@"^\[([^\]]+)\]", 1, CallerIpAddress)), tostring(split(CallerIpAddress, ":")[0])), Status = toint(StatusCode), ObjectKey = tostring(ObjectKey), RespBytes = tolong(ResponseBodySize), ReqBytes = tolong(RequestBodySize), UserAgent = tostring(UserAgentHeader), Requester = tostring(coalesce(RequesterUpn, RequesterAppId, RequesterObjectId))
+    )
+| where Status between (200 .. 299)
+| extend IsList = Operation startswith "List", IsRead = Operation in ("GetBlob", "GetFile", "GetBlobProperties", "GetFileProperties", "GetBlobMetadata")
+| where IsList or IsRead
+| summarize Lists = countif(IsList), Reads = countif(IsRead), Bytes = sum(RespBytes), Objects = dcount(ObjectKey), UserAgents = make_set(UserAgent, 3) by IP, Account, Service, AuthType, Window = bin(TimeGenerated, 5m)
+| where Lists + Reads >= StorageBurstOps
+| summarize Windows = count(), Lists = sum(Lists), Reads = sum(Reads), Bytes = sum(Bytes), PeakObjects = max(Objects), UserAgents = make_set(UserAgents, 5), FirstSeen = min(Window), LastSeen = max(Window) by IP, Account, Service, AuthType
+| extend Suspect = HasIPs and (tolower(IP) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(IP, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(IP, SuspectV6), false))))
+| project ["Caller IP"] = IP, ["Storage Account"] = Account, Service, ["Authentication Type"] = AuthType, ["Five-Minute Windows"] = Windows, ["List Operations"] = Lists, ["Read Operations"] = Reads, ["Bytes Returned"] = Bytes, Size = format_bytes(Bytes, 1), ["Peak Objects In A Window"] = PeakObjects, ["Matches Suspect List"] = Suspect, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["User Agents"] = tostring(UserAgents)
+| extend Severity = case(["Matches Suspect List"] == true, "Critical", ["List Operations"] > 0 and ["Read Operations"] > 0, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Matches Suspect List"] desc, ["Bytes Returned"] desc
+| project-reorder Severity
+| extend ["Matches Suspect List"] = iff(["Matches Suspect List"] == true, "Yes", "No")
+| take 100

@@ -1,0 +1,42 @@
+// HUNT: T7-08 Host implant persistence and masqueraded system binaries
+// MITRE ATT&CK: T1547.001, T1053, T1036.005, T1546.004
+// PURPOSE: Published implant Run keys, scheduled tasks, crontab loops, non-shell profile modifications, masqueraded Windows system binaries outside system folders, and vulnerable driver drops in user or temp paths.
+// FINGERPRINT
+// TABLES: DeviceProcessEvents, DeviceRegistryEvents, DeviceEvents, DeviceFileEvents
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Host:string, Signal:string, Account:string, Process:string, Detail:string)[]),
+    (
+    DeviceProcessEvents
+    | where TimeGenerated between (_s .. _e)
+    | where (ProcessCommandLine has @"CurrentVersion\Run" and ProcessCommandLine matches regex @"(?i)/v\s+""?SystemUpdate\b") or (ProcessCommandLine has "schtasks" and (ProcessCommandLine matches regex @"(?i)/tn\s+""?\\?SystemUpdate\b" or ProcessCommandLine has_any ("CEC15D9B-F4BB-446A-B6E1-C61E74B016A2", "4C33CE3F-7722-4257-AF83-351A4911C159", "Microsoft_UPDATES"))) or (ProcessCommandLine has "@reboot" and ProcessCommandLine has "crontab") or (tolower(FileName) in ("smss.exe", "winlogon.exe", "dllhost.exe", "sihost.exe") and not(FolderPath startswith @"C:\Windows\System32\" or FolderPath startswith @"C:\Windows\SysWOW64\")) or (FileName =~ "MicrosoftEdgeUpdate.exe" and not(FolderPath has @"\Microsoft\EdgeUpdate\" or FolderPath has @"\Microsoft\Temp\"))
+    | extend Signal = case(tolower(FileName) in ("smss.exe", "winlogon.exe", "dllhost.exe", "sihost.exe", "microsoftedgeupdate.exe"), "Masqueraded Windows system binary outside expected path", ProcessCommandLine has "@reboot", "Crontab reboot persistence loop", "Published implant persistence command")
+    | project TimeGenerated, Host = tostring(DeviceName), Signal, Account = tostring(AccountName), Process = tostring(FileName), Detail = strcat(tostring(FolderPath), " ", substring(tostring(ProcessCommandLine), 0, 240))
+    ),
+    (
+    DeviceRegistryEvents
+    | where TimeGenerated between (_s .. _e)
+    | where RegistryKey endswith @"\CurrentVersion\Run" and RegistryValueName =~ "SystemUpdate"
+    | project TimeGenerated, Host = tostring(DeviceName), Signal = "Published implant Run key (SystemUpdate)", Account = tostring(InitiatingProcessAccountName), Process = tostring(InitiatingProcessFileName), Detail = tostring(RegistryValueData)
+    ),
+    (
+    DeviceEvents
+    | where TimeGenerated between (_s .. _e)
+    | where ActionType == "ScheduledTaskCreated" and tostring(parse_json(AdditionalFields).TaskName) =~ @"\SystemUpdate"
+    | project TimeGenerated, Host = tostring(DeviceName), Signal = "Published implant scheduled task (SystemUpdate)", Account = "", Process = tostring(InitiatingProcessFileName), Detail = substring(tostring(parse_json(AdditionalFields).TaskContent), 0, 260)
+    ),
+    (
+    DeviceFileEvents
+    | where TimeGenerated between (_s .. _e)
+    | where (FileName =~ "WinRing0x64.sys" and FolderPath has_any (@"\Users\", @"\ProgramData\", @"\Temp\")) or (tolower(FileName) in ("svchosts.exe", "svcmon32.exe", "wdiag2.exe") and FolderPath has_any (@"\Windows\Temp\", @"\ProgramData\")) or (FileName =~ "com.apple.systemupdate.plist" and FolderPath has "/Library/LaunchAgents/") or (FileName =~ ".bashrc" and ActionType in ("FileModified", "FileCreated") and not(tolower(InitiatingProcessFileName) in ("bash", "zsh", "sh", "vim", "vi", "nano", "emacs", "code", "dpkg", "rpm", "apt", "yum", "dnf")))
+    | extend Signal = case(FileName =~ "WinRing0x64.sys", "Suspicious driver dropped in user or temp path", FileName =~ ".bashrc", "Non-shell process modified shell profile (.bashrc)", "Published implant persistence or payload file")
+    | project TimeGenerated, Host = tostring(DeviceName), Signal, Account = tostring(InitiatingProcessAccountName), Process = tostring(InitiatingProcessFileName), Detail = tostring(FolderPath)
+    )
+| summarize Events = count(), Accounts = make_set_if(Account, isnotempty(Account), 5), Processes = make_set_if(Process, isnotempty(Process), 6), Details = make_set(Detail, 6), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Host, Signal
+| project Host, Signal, Events, Accounts = strcat_array(Accounts, ", "), Processes = strcat_array(Processes, ", "), ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 6 Details"] = strcat_array(Details, " || ")
+| extend Severity = case(Signal startswith "Masqueraded" or Signal startswith "Suspicious driver", "High", Signal startswith "Published implant", "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, Events desc
+| project-reorder Severity
+| take 100

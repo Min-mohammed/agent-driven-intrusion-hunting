@@ -1,0 +1,190 @@
+// HUNT: T7-03 After-containment check
+// MITRE ATT&CK: T1078, T1550.001, T1528
+// PURPOSE: Successful sign-ins, token issuance, Azure operations, Key Vault reads, storage reads, Graph requests and web requests by the suspect identities and addresses after the containment time.
+// IOC-DRIVEN
+// TABLES: AADServicePrincipalSignInLogs, AADManagedIdentitySignInLogs, SigninLogs, AADNonInteractiveUserSignInLogs, AzureActivity, AzureDiagnostics, AZKVAuditLogs, StorageBlobLogs, StorageFileLogs, MicrosoftGraphActivityLogs, AGWAccessLogs, AppServiceHTTPLogs, W3CIISLog, CommonSecurityLog
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectAppIds = _arr(_i.app);
+let SuspectAccounts = _arr(_i.acct);
+let SuspectUserAgents = _arr(_i.ua);
+let SuspectTokenIds = _arr(_i.tok);
+let SuspectFileHashes = _arr(_i.sha);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let ExposedHosts = _lst(tolower("{ExposedHosts:escapejson}"));
+let WafProducts = _lst("{WafProducts:escapejson}");
+let HasIPs = array_length(SuspectIPs) > 0;
+let HasAppIds = array_length(SuspectAppIds) > 0;
+let HasAccounts = array_length(SuspectAccounts) > 0;
+let HasUAs = array_length(SuspectUserAgents) > 0;
+let HasTokens = array_length(SuspectTokenIds) > 0;
+let HasHashes = array_length(SuspectFileHashes) > 0;
+let HasHosts = array_length(ExposedHosts) > 0;
+let HasIoc = HasIPs or HasAppIds or HasAccounts or HasUAs or HasTokens;
+let Hits = union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Source:string, Identity:string, IP:string, Action:string, Target:string)[]),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, Kind:string, AppId:string, Name:string, SpId:string, IP:string, ResultType:string, Resource:string, KeyId:string, CredType:string, TokenId:string, Location:string, UserAgent:string)[]),
+        (
+        AADServicePrincipalSignInLogs
+        | where TimeGenerated between (_s .. _e)
+        | project TimeGenerated, Kind = "Service principal", AppId = tolower(tostring(AppId)), Name = tostring(ServicePrincipalName), SpId = tolower(tostring(ServicePrincipalId)), IP = tostring(IPAddress), ResultType = tostring(ResultType), Resource = tostring(ResourceDisplayName), KeyId = tolower(tostring(ServicePrincipalCredentialKeyId)), CredType = tostring(ClientCredentialType), TokenId = tostring(UniqueTokenIdentifier), Location = tostring(Location), UserAgent = tostring(column_ifexists("UserAgent", ""))
+        ),
+        (
+        AADManagedIdentitySignInLogs
+        | where TimeGenerated between (_s .. _e)
+        | project TimeGenerated, Kind = "Managed identity", AppId = tolower(tostring(AppId)), Name = tostring(ServicePrincipalName), SpId = tolower(tostring(ServicePrincipalId)), IP = tostring(IPAddress), ResultType = tostring(ResultType), Resource = tostring(ResourceDisplayName), KeyId = tolower(tostring(ServicePrincipalCredentialKeyId)), CredType = tostring(ClientCredentialType), TokenId = tostring(UniqueTokenIdentifier), Location = tostring(Location), UserAgent = tostring(column_ifexists("UserAgent", ""))
+        )
+    | where TimeGenerated > ContainmentTime
+    | where ResultType == "0"
+    | where (HasIPs and (tolower(IP) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(IP, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(IP, SuspectV6), false))))) or (HasAppIds and (AppId in (SuspectAppIds) or SpId in (SuspectAppIds)))
+    | project TimeGenerated, Source = strcat(Kind, " sign-in (token issued)"), Identity = strcat(Name, " (", AppId, ")"), IP, Action = strcat("Token for ", Resource), Target = Resource
+    ),
+    (
+    SigninLogs
+    | where TimeGenerated between (_s .. _e)
+    | where TimeGenerated > ContainmentTime
+    | where ResultType == "0"
+    | where (HasIPs and (tolower(IPAddress) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(IPAddress, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(IPAddress, SuspectV6), false))))) or (HasAccounts and tolower(UserPrincipalName) in (SuspectAccounts))
+    | project TimeGenerated, Source = "User sign-in", Identity = tostring(UserPrincipalName), IP = tostring(IPAddress), Action = strcat("Sign-in to ", AppDisplayName), Target = tostring(ResourceDisplayName)
+    ),
+    (
+    AADNonInteractiveUserSignInLogs
+    | where TimeGenerated between (_s .. _e)
+    | where TimeGenerated > ContainmentTime
+    | where ResultType == "0"
+    | where (HasIPs and (tolower(IPAddress) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(IPAddress, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(IPAddress, SuspectV6), false))))) or (HasAccounts and tolower(UserPrincipalName) in (SuspectAccounts))
+    | project TimeGenerated, Source = "User non-interactive sign-in (token issued)", Identity = tostring(UserPrincipalName), IP = tostring(IPAddress), Action = strcat("Token for ", AppDisplayName), Target = tostring(ResourceDisplayName)
+    ),
+    (
+    AzureActivity
+    | where TimeGenerated between (_s .. _e)
+    | where TimeGenerated > ContainmentTime
+    | where ((HasIPs and (tolower(CallerIpAddress) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(CallerIpAddress, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(CallerIpAddress, SuspectV6), false))))) or (HasAccounts and tolower(Caller) in (SuspectAccounts)) or (HasAppIds and (tolower(Caller) in (SuspectAppIds) or Claims has_any (SuspectAppIds))) or (HasTokens and Claims has_any (SuspectTokenIds)))
+    | where ActivityStatusValue in~ ("Success", "Succeeded")
+    | project TimeGenerated, Source = "Azure operation", Identity = tostring(Caller), IP = tostring(CallerIpAddress), Action = tostring(OperationNameValue), Target = tostring(_ResourceId)
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, kOp:string, kIp:string, kApp:string, kOid:string, kUpn:string, kStatus:string, kSig:string, kUri:string, kVault:string, kRid:string)[]),
+        (
+        AzureDiagnostics
+        | where TimeGenerated between (_s .. _e)
+        | where ResourceProvider =~ "MICROSOFT.KEYVAULT"
+        | extend kOp = OperationName, kIp = CallerIPAddress, kApp = tostring(column_ifexists("identity_claim_appid_g", "")), kOid = coalesce(tostring(column_ifexists("identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g", "")), tostring(column_ifexists("identity_claim_oid_g", ""))), kUpn = coalesce(tostring(column_ifexists("identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s", "")), tostring(column_ifexists("identity_claim_upn_s", ""))), kStatus = tostring(column_ifexists("httpStatusCode_d", "")), kSig = ResultSignature, kUri = tostring(column_ifexists("requestUri_s", "")), kVault = Resource, kRid = _ResourceId
+        | where kOp in ("SecretGet", "SecretList", "SecretListVersions", "SecretBackup", "KeyGet", "KeyList", "KeyBackup", "KeyUnwrap", "KeyDecrypt", "CertificateGet", "CertificateList", "CertificateBackup")
+        | project TimeGenerated, kOp, kIp, kApp, kOid, kUpn, kStatus, kSig, kUri, kVault, kRid
+        ),
+        (
+        AZKVAuditLogs
+        | where TimeGenerated between (_s .. _e)
+        | extend kOp = OperationName, kIp = CallerIpAddress, kApp = tostring(Identity.claim.appid), kOid = coalesce(tostring(Identity.claim["http://schemas.microsoft.com/identity/claims/objectidentifier"]), tostring(Identity.claim.oid)), kUpn = tostring(Identity.claim["http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn"]), kStatus = tostring(HttpStatusCode), kSig = ResultSignature, kUri = RequestUri, kVault = tostring(split(_ResourceId, "/")[8]), kRid = _ResourceId
+        | where kOp in ("SecretGet", "SecretList", "SecretListVersions", "SecretBackup", "KeyGet", "KeyList", "KeyBackup", "KeyUnwrap", "KeyDecrypt", "CertificateGet", "CertificateList", "CertificateBackup")
+        | project TimeGenerated, kOp, kIp, kApp, kOid, kUpn, kStatus, kSig, kUri, kVault, kRid
+        )
+    | project TimeGenerated, Vault = toupper(tostring(kVault)), VaultId = tolower(tostring(kRid)), Operation = tostring(kOp), CallerIp = tostring(kIp), AppId = tolower(tostring(kApp)), ObjectId = tolower(tostring(kOid)), Upn = tolower(tostring(kUpn)), Status = toint(todouble(kStatus)), ResultSig = tostring(kSig), RequestUri = tostring(kUri)
+    | where TimeGenerated > ContainmentTime
+    | where Status between (200 .. 299)
+    | where (HasIPs and (tolower(CallerIp) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(CallerIp, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(CallerIp, SuspectV6), false))))) or (HasAppIds and (AppId in (SuspectAppIds) or ObjectId in (SuspectAppIds))) or (HasAccounts and (Upn in (SuspectAccounts) or ObjectId in (SuspectAccounts)))
+    | project TimeGenerated, Source = "Key Vault read", Identity = coalesce(Upn, AppId, ObjectId), IP = CallerIp, Action = Operation, Target = Vault
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, Service:string, Account:string, Operation:string, AuthType:string, IP:string, Status:int, ObjectKey:string, RespBytes:long, ReqBytes:long, UserAgent:string, Requester:string)[]),
+        (
+        StorageBlobLogs
+        | where TimeGenerated between (_s .. _e)
+        | project TimeGenerated, Service = "Blob", Account = tostring(AccountName), Operation = tostring(OperationName), AuthType = tostring(AuthenticationType), IP = iff(CallerIpAddress startswith "[", tostring(extract(@"^\[([^\]]+)\]", 1, CallerIpAddress)), tostring(split(CallerIpAddress, ":")[0])), Status = toint(StatusCode), ObjectKey = tostring(ObjectKey), RespBytes = tolong(ResponseBodySize), ReqBytes = tolong(RequestBodySize), UserAgent = tostring(UserAgentHeader), Requester = tostring(coalesce(RequesterUpn, RequesterAppId, RequesterObjectId))
+        ),
+        (
+        StorageFileLogs
+        | where TimeGenerated between (_s .. _e)
+        | project TimeGenerated, Service = "File", Account = tostring(AccountName), Operation = tostring(OperationName), AuthType = tostring(AuthenticationType), IP = iff(CallerIpAddress startswith "[", tostring(extract(@"^\[([^\]]+)\]", 1, CallerIpAddress)), tostring(split(CallerIpAddress, ":")[0])), Status = toint(StatusCode), ObjectKey = tostring(ObjectKey), RespBytes = tolong(ResponseBodySize), ReqBytes = tolong(RequestBodySize), UserAgent = tostring(UserAgentHeader), Requester = tostring(coalesce(RequesterUpn, RequesterAppId, RequesterObjectId))
+        )
+    | where TimeGenerated > ContainmentTime
+    | where Status between (200 .. 299)
+    | where (HasIPs and (tolower(IP) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(IP, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(IP, SuspectV6), false))))) or (HasAppIds and tolower(Requester) in (SuspectAppIds)) or (HasAccounts and tolower(Requester) in (SuspectAccounts))
+    | where Operation startswith "List" or Operation startswith "Get"
+    | project TimeGenerated, Source = strcat("Storage read (", Service, ", ", AuthType, ")"), Identity = Requester, IP, Action = Operation, Target = strcat(Account, " ", ObjectKey)
+    ),
+    (
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated between (_s .. _e)
+    | where TimeGenerated > ContainmentTime
+    | where ResponseStatusCode between (200 .. 299)
+    | where (HasIPs and (tolower(IPAddress) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(IPAddress, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(IPAddress, SuspectV6), false))))) or (HasAppIds and (tolower(AppId) in (SuspectAppIds) or tolower(ServicePrincipalId) in (SuspectAppIds))) or (HasAccounts and tolower(UserId) in (SuspectAccounts)) or (HasTokens and SignInActivityId in (SuspectTokenIds))
+    | project TimeGenerated, Source = "Microsoft Graph request", Identity = tostring(coalesce(ServicePrincipalId, UserId)), IP = tostring(IPAddress), Action = strcat(RequestMethod, " ", tostring(split(RequestUri, "?")[0])), Target = tostring(AppId)
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, rSrc:string, rIp:string, rSock:string, rHost:string, rUrl:string, rQuery:string, rMethod:string, rStatus:string, rBytes:string, rUA:string, rSite:string)[]),
+        (
+        AzureDiagnostics
+        | where TimeGenerated between (_s .. _e)
+        | where Category in~ ("FrontDoorAccessLog", "FrontdoorAccessLog")
+        | extend rSrc = "Front Door access log", rIp = coalesce(tostring(column_ifexists("clientIp_s", "")), tostring(column_ifexists("clientIP_s", ""))), rSock = coalesce(tostring(column_ifexists("socketIp_s", "")), tostring(column_ifexists("socketIP_s", ""))), rHost = coalesce(tostring(column_ifexists("hostName_s", "")), tostring(column_ifexists("host_s", ""))), rUrl = tostring(column_ifexists("requestUri_s", "")), rQuery = "", rMethod = tostring(column_ifexists("httpMethod_s", "")), rStatus = coalesce(tostring(column_ifexists("httpStatusCode_s", "")), tostring(column_ifexists("httpStatusCode_d", ""))), rBytes = coalesce(tostring(column_ifexists("responseBytes_s", "")), tostring(column_ifexists("responseBytes_d", ""))), rUA = tostring(column_ifexists("userAgent_s", "")), rSite = Resource
+        | where (HasIPs and ((tolower(rIp) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(rIp, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(rIp, SuspectV6), false)))) or (tolower(rSock) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(rSock, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(rSock, SuspectV6), false)))))) or (HasUAs and rUA has_any (SuspectUserAgents))
+        | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+        ),
+        (
+        AzureDiagnostics
+        | where TimeGenerated between (_s .. _e)
+        | where Category =~ "ApplicationGatewayAccessLog"
+        | extend rSrc = "Application Gateway access log (AzureDiagnostics)", rIp = coalesce(tostring(column_ifexists("clientIP_s", "")), tostring(column_ifexists("clientIp_s", ""))), rSock = "", rHost = coalesce(tostring(column_ifexists("originalHost_s", "")), tostring(column_ifexists("host_s", ""))), rUrl = tostring(column_ifexists("requestUri_s", "")), rQuery = coalesce(tostring(extract(@"\?(.*)$", 1, tostring(column_ifexists("originalRequestUriWithArgs_s", "")))), tostring(column_ifexists("requestQuery_s", ""))), rMethod = tostring(column_ifexists("httpMethod_s", "")), rStatus = tostring(column_ifexists("httpStatus_d", "")), rBytes = tostring(column_ifexists("sentBytes_d", "")), rUA = tostring(column_ifexists("userAgent_s", "")), rSite = Resource
+        | where (HasIPs and ((tolower(rIp) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(rIp, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(rIp, SuspectV6), false)))) or (tolower(rSock) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(rSock, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(rSock, SuspectV6), false)))))) or (HasUAs and rUA has_any (SuspectUserAgents))
+        | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+        ),
+        (
+        AGWAccessLogs
+        | where TimeGenerated between (_s .. _e)
+        | extend rSrc = "Application Gateway access log (AGWAccessLogs)", rIp = ClientIp, rSock = "", rHost = coalesce(OriginalHost, Host), rUrl = RequestUri, rQuery = coalesce(tostring(extract(@"\?(.*)$", 1, OriginalRequestUriWithArgs)), RequestQuery), rMethod = HttpMethod, rStatus = tostring(HttpStatus), rBytes = tostring(SentBytes), rUA = UserAgent, rSite = _ResourceId
+        | where (HasIPs and ((tolower(rIp) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(rIp, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(rIp, SuspectV6), false)))) or (tolower(rSock) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(rSock, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(rSock, SuspectV6), false)))))) or (HasUAs and rUA has_any (SuspectUserAgents))
+        | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+        ),
+        (
+        AppServiceHTTPLogs
+        | where TimeGenerated between (_s .. _e)
+        | extend rSrc = "App Service HTTP log", rIp = CIp, rSock = "", rHost = CsHost, rUrl = CsUriStem, rQuery = CsUriQuery, rMethod = CsMethod, rStatus = tostring(ScStatus), rBytes = tostring(ScBytes), rUA = UserAgent, rSite = _ResourceId
+        | where (HasIPs and ((tolower(rIp) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(rIp, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(rIp, SuspectV6), false)))) or (tolower(rSock) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(rSock, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(rSock, SuspectV6), false)))))) or (HasUAs and rUA has_any (SuspectUserAgents))
+        | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+        ),
+        (
+        W3CIISLog
+        | where TimeGenerated between (_s .. _e)
+        | extend rSrc = "IIS log", rIp = cIP, rSock = "", rHost = csHost, rUrl = csUriStem, rQuery = csUriQuery, rMethod = csMethod, rStatus = scStatus, rBytes = tostring(scBytes), rUA = csUserAgent, rSite = Computer
+        | where (HasIPs and ((tolower(rIp) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(rIp, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(rIp, SuspectV6), false)))) or (tolower(rSock) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(rSock, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(rSock, SuspectV6), false)))))) or (HasUAs and rUA has_any (SuspectUserAgents))
+        | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+        ),
+        (
+        CommonSecurityLog
+        | where TimeGenerated between (_s .. _e)
+        | where isnotempty(RequestURL)
+        | where DeviceProduct has_any (WafProducts) or DeviceVendor has_any (WafProducts)
+        | extend rSrc = strcat("CEF: ", DeviceVendor, " ", DeviceProduct), rIp = SourceIP, rSock = "", rHost = DestinationHostName, rUrl = RequestURL, rQuery = "", rMethod = RequestMethod, rStatus = EventOutcome, rBytes = tostring(SentBytes), rUA = RequestClientApplication, rSite = Computer
+        | where (HasIPs and ((tolower(rIp) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(rIp, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(rIp, SuspectV6), false)))) or (tolower(rSock) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(rSock, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(rSock, SuspectV6), false)))))) or (HasUAs and rUA has_any (SuspectUserAgents))
+        | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+        )
+    | where not(HasHosts) or tolower(rHost) in (ExposedHosts)
+    | extend UriPath = tostring(extract(@"^(?:https?://[^/?]+)?([^?]*)", 1, rUrl)), UriQuery = iff(isnotempty(rQuery), rQuery, tostring(extract(@"\?(.*)$", 1, rUrl)))
+    | project TimeGenerated, LogSource = rSrc, ClientIp = rIp, SocketIp = rSock, SrcIp = iff(isnotempty(rSock), rSock, rIp), Host = tolower(rHost), UriPath, UriQuery, Method = toupper(rMethod), Status = toint(todouble(rStatus)), ResponseBytes = tolong(todouble(rBytes)), UserAgent = rUA, Site = rSite
+    | where TimeGenerated > ContainmentTime
+    | where Status between (200 .. 299)
+    | project TimeGenerated, Source = strcat("Web request: ", LogSource), Identity = "", IP = SrcIp, Action = strcat(Method, " ", UriPath), Target = Host
+    )
+| summarize Events = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Actions = make_set(Action, 10), Targets = make_set(Target, 10) by Source, Identity, IP
+| project Result = "Activity after containment", Source, Identity, ["Source IP"] = IP, Events, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["Minutes After Containment"] = tolong((FirstSeen - ContainmentTime) / 1m), ["First 10 Actions"] = strcat_array(Actions, ", "), ["First 10 Targets"] = strcat_array(Targets, ", ");
+let Guard = print Result = case(isnull(ContainmentTime), "Check did not run: containment time is not set", not(HasIoc), "Check did not run: no suspect values are entered", ""), Source = "", Identity = "", GuardIp = "", Events = long(null), GuardFirst = "", GuardLast = "", GuardMinutes = long(null), GuardActions = "", GuardTargets = ""
+| where isnotempty(Result)
+| project Result, Source, Identity, ["Source IP"] = GuardIp, Events, ["First Seen (UTC)"] = GuardFirst, ["Last Seen (UTC)"] = GuardLast, ["Minutes After Containment"] = GuardMinutes, ["First 10 Actions"] = GuardActions, ["First 10 Targets"] = GuardTargets;
+union (Guard), (Hits)
+| extend Severity = iff(Result startswith "Check did not run", "Informational", "Critical")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, Events desc
+| project-reorder Severity
+| take 200

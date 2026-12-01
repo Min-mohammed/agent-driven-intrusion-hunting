@@ -1,0 +1,43 @@
+// HUNT: T3-07 Key Vault access policy and role changes
+// MITRE ATT&CK: T1098, T1098.003, T1562
+// PURPOSE: Successful access policy writes, vault updates and role assignments at vault scope, with a flag when a different identity later changed the same vault.
+// FINGERPRINT
+// TABLES: AzureActivity
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let Chg = materialize(union isfuzzy=true
+    (datatable(TimeGenerated:datetime, VaultId:string, Operation:string, Caller:string, CallerIp:string, AppId:string, CorrelationId:string)[]),
+    (
+    AzureActivity
+    | where TimeGenerated between (_s .. _e)
+    | where (OperationNameValue has "Microsoft.KeyVault" and OperationNameValue has_any ("accessPolicies/write", "vaults/write")) or (OperationNameValue has "roleAssignments/write" and _ResourceId has "Microsoft.KeyVault")
+    | where ActivityStatusValue in~ ("Success", "Succeeded")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(CallerIpAddress))
+    | where array_length(ExIds) == 0 or not(tolower(Caller) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(CallerIpAddress) or (array_length(IocIds) > 0 and (tolower(Caller) in (IocIds) or Claims has_any (IocIds)))
+    | extend C = parse_json(Claims)
+    | extend AppId = tostring(C.appid), TokenId = tostring(C.uti), CallerObjectId = tostring(C["http://schemas.microsoft.com/identity/claims/objectidentifier"])
+    | project TimeGenerated, VaultId = tostring(extract(@"(/subscriptions/[^/]+/resourcegroups/[^/]+/providers/microsoft\.keyvault/vaults/[^/]+)", 1, tolower(_ResourceId))), Operation = tostring(OperationNameValue), Caller = tostring(Caller), CallerIp = tostring(CallerIpAddress), AppId, CorrelationId = tostring(CorrelationId)
+    ));
+Chg
+| join kind=leftouter (Chg | project LaterTime = TimeGenerated, VaultId, LaterCaller = Caller) on VaultId
+| extend IsLater = isnotnull(LaterTime) and LaterTime > TimeGenerated and LaterCaller != Caller
+| summarize LaterChanges = countif(IsLater), FirstLater = minif(LaterTime, IsLater), LaterCallers = make_set_if(LaterCaller, IsLater, 5) by TimeGenerated, VaultId, Operation, Caller, CallerIp, AppId, CorrelationId
+| extend Reversal = iff(LaterChanges > 0, "Possibly reverted: later successful change by a different identity. Verify the request body.", "No later change by a different identity in range")
+| project ["Changed (UTC)"] = format_datetime(TimeGenerated, "yyyy-MM-dd HH:mm:ss"), Vault = VaultId, Operation, Caller, ["App ID"] = AppId, ["Caller IP"] = CallerIp, Reversal, ["First Later Change (UTC)"] = format_datetime(FirstLater, "yyyy-MM-dd HH:mm:ss"), ["Later Callers"] = strcat_array(LaterCallers, ", "), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", TimeGenerated > ContainmentTime, "Yes", "No"), ["Correlation ID"] = CorrelationId
+| sort by ["Changed (UTC)"] asc
+| take 200

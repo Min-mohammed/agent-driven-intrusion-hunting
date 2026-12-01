@@ -1,0 +1,93 @@
+// HUNT: FP-4 POST bursts to one script page
+// MITRE ATT&CK: T1505.003, T1059
+// PURPOSE: Sources posting to one script page at a sustained rate, with response-size variance as a hint of looped or interactive use.
+// FINGERPRINT
+// TABLES: AzureDiagnostics, AGWAccessLogs, AppServiceHTTPLogs, W3CIISLog, CommonSecurityLog
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocUA = _arr(_i.ua);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let ExposedHosts = _lst(tolower("{ExposedHosts:escapejson}"));
+let ScriptExtensions = _lst(tolower("{ScriptExtensions:escapejson}"));
+let WafProducts = _lst("{WafProducts:escapejson}");
+let HasHosts = array_length(ExposedHosts) > 0;
+let PostBurstPerMinute = coalesce(toint("{PostBurstPerMinute}"), 20);
+let LowVarianceCvPct = coalesce(toint("{LowVarianceCvPct}"), 25);
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, rSrc:string, rIp:string, rSock:string, rHost:string, rUrl:string, rQuery:string, rMethod:string, rStatus:string, rBytes:string, rUA:string, rSite:string)[]),
+    (
+    AzureDiagnostics
+    | where TimeGenerated between (_s .. _e)
+    | where Category in~ ("FrontDoorAccessLog", "FrontdoorAccessLog")
+    | extend rSrc = "Front Door access log", rIp = coalesce(tostring(column_ifexists("clientIp_s", "")), tostring(column_ifexists("clientIP_s", ""))), rSock = coalesce(tostring(column_ifexists("socketIp_s", "")), tostring(column_ifexists("socketIP_s", ""))), rHost = coalesce(tostring(column_ifexists("hostName_s", "")), tostring(column_ifexists("host_s", ""))), rUrl = tostring(column_ifexists("requestUri_s", "")), rQuery = "", rMethod = tostring(column_ifexists("httpMethod_s", "")), rStatus = coalesce(tostring(column_ifexists("httpStatusCode_s", "")), tostring(column_ifexists("httpStatusCode_d", ""))), rBytes = coalesce(tostring(column_ifexists("responseBytes_s", "")), tostring(column_ifexists("responseBytes_d", ""))), rUA = tostring(column_ifexists("userAgent_s", "")), rSite = Resource
+    | where rMethod =~ "POST" and rUrl has_any (ScriptExtensions)
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    AzureDiagnostics
+    | where TimeGenerated between (_s .. _e)
+    | where Category =~ "ApplicationGatewayAccessLog"
+    | extend rSrc = "Application Gateway access log (AzureDiagnostics)", rIp = coalesce(tostring(column_ifexists("clientIP_s", "")), tostring(column_ifexists("clientIp_s", ""))), rSock = "", rHost = coalesce(tostring(column_ifexists("originalHost_s", "")), tostring(column_ifexists("host_s", ""))), rUrl = tostring(column_ifexists("requestUri_s", "")), rQuery = coalesce(tostring(extract(@"\?(.*)$", 1, tostring(column_ifexists("originalRequestUriWithArgs_s", "")))), tostring(column_ifexists("requestQuery_s", ""))), rMethod = tostring(column_ifexists("httpMethod_s", "")), rStatus = tostring(column_ifexists("httpStatus_d", "")), rBytes = tostring(column_ifexists("sentBytes_d", "")), rUA = tostring(column_ifexists("userAgent_s", "")), rSite = Resource
+    | where rMethod =~ "POST" and rUrl has_any (ScriptExtensions)
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    AGWAccessLogs
+    | where TimeGenerated between (_s .. _e)
+    | extend rSrc = "Application Gateway access log (AGWAccessLogs)", rIp = ClientIp, rSock = "", rHost = coalesce(OriginalHost, Host), rUrl = RequestUri, rQuery = coalesce(tostring(extract(@"\?(.*)$", 1, OriginalRequestUriWithArgs)), RequestQuery), rMethod = HttpMethod, rStatus = tostring(HttpStatus), rBytes = tostring(SentBytes), rUA = UserAgent, rSite = _ResourceId
+    | where rMethod =~ "POST" and rUrl has_any (ScriptExtensions)
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    AppServiceHTTPLogs
+    | where TimeGenerated between (_s .. _e)
+    | extend rSrc = "App Service HTTP log", rIp = CIp, rSock = "", rHost = CsHost, rUrl = CsUriStem, rQuery = CsUriQuery, rMethod = CsMethod, rStatus = tostring(ScStatus), rBytes = tostring(ScBytes), rUA = UserAgent, rSite = _ResourceId
+    | where rMethod =~ "POST" and rUrl has_any (ScriptExtensions)
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    W3CIISLog
+    | where TimeGenerated between (_s .. _e)
+    | extend rSrc = "IIS log", rIp = cIP, rSock = "", rHost = csHost, rUrl = csUriStem, rQuery = csUriQuery, rMethod = csMethod, rStatus = scStatus, rBytes = tostring(scBytes), rUA = csUserAgent, rSite = Computer
+    | where rMethod =~ "POST" and rUrl has_any (ScriptExtensions)
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    CommonSecurityLog
+    | where TimeGenerated between (_s .. _e)
+    | where isnotempty(RequestURL)
+    | where DeviceProduct has_any (WafProducts) or DeviceVendor has_any (WafProducts)
+    | extend rSrc = strcat("CEF: ", DeviceVendor, " ", DeviceProduct), rIp = SourceIP, rSock = "", rHost = DestinationHostName, rUrl = RequestURL, rQuery = "", rMethod = RequestMethod, rStatus = EventOutcome, rBytes = tostring(SentBytes), rUA = RequestClientApplication, rSite = Computer
+    | where rMethod =~ "POST" and rUrl has_any (ScriptExtensions)
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    )
+| where not(HasHosts) or tolower(rHost) in (ExposedHosts)
+| where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(iff(isnotempty(rSock), rSock, rIp)))
+| where not(IocFilter) or TimeGenerated < _s or _isIocIP(iff(isnotempty(rSock), rSock, rIp)) or (array_length(IocUA) > 0 and rUA has_any (IocUA))
+| extend UriPath = tostring(extract(@"^(?:https?://[^/?]+)?([^?]*)", 1, rUrl)), UriQuery = iff(isnotempty(rQuery), rQuery, tostring(extract(@"\?(.*)$", 1, rUrl)))
+| project TimeGenerated, LogSource = rSrc, ClientIp = rIp, SocketIp = rSock, SrcIp = iff(isnotempty(rSock), rSock, rIp), Host = tolower(rHost), UriPath, UriQuery, Method = toupper(rMethod), Status = toint(todouble(rStatus)), ResponseBytes = tolong(todouble(rBytes)), UserAgent = rUA, Site = rSite
+| extend Ext = tolower(tostring(extract(@"\.([A-Za-z0-9]+)$", 1, UriPath)))
+| where Ext in (ScriptExtensions)
+| summarize Posts = count(), Ok = countif(Status between (200 .. 299)), AvgBytes = avg(ResponseBytes), SdBytes = stdev(ResponseBytes) by SrcIp, Host, UriPath, Minute = bin(TimeGenerated, 1m)
+| where Posts >= PostBurstPerMinute
+| extend Cv = iff(AvgBytes > 0, SdBytes / AvgBytes, real(null))
+| summarize BurstMinutes = count(), PeakPosts = max(Posts), TotalPosts = sum(Posts), Successful = sum(Ok), MedianCv = percentile(Cv, 50), FirstSeen = min(Minute), LastSeen = max(Minute) by SrcIp, Host, UriPath
+| extend Assessment = case(isnull(MedianCv), "Cannot be determined from available data: no response sizes", MedianCv <= LowVarianceCvPct / 100.0, "Low response-size variance: consistent with a scripted loop", "High response-size variance: consistent with varied command output or interactive use")
+| project ["Source IP"] = SrcIp, Host, Page = UriPath, ["Burst Minutes"] = BurstMinutes, ["Peak Posts Per Minute"] = PeakPosts, ["Posts In Bursts"] = TotalPosts, Successful, ["Response Size Variation Pct"] = round(MedianCv * 100, 1), Assessment, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No")
+| extend Severity = case(Successful > 0 and ["Burst Minutes"] >= 5, "High", Successful > 0, "Medium", "Low")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Posts In Bursts"] desc
+| project-reorder Severity
+| take 100

@@ -1,0 +1,5 @@
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let _f = parse_json("{FilterJson:escapejson}");
+let _hosts = trim(@"[\s,;]+", "{ExposedHosts:escapejson}");
+print v = strcat("Suspect values loaded: ", array_length(_arr(_i.ip)), " addresses or ranges, ", array_length(_arr(_i.app)), " application IDs, ", array_length(_arr(_i.acct)), " accounts, ", array_length(_arr(_i.ua)), " user agent fragments, ", array_length(_arr(_i.tok)), " token IDs, ", array_length(_arr(_i.sha)), " SHA-256 hashes. Allowlist: ", array_length(_arr(_f.exv4)) + array_length(_arr(_f.exv6)), " addresses or ranges, ", array_length(_arr(_f.exid)), " identities. Web host scope: ", iff(isempty(_hosts), "all hosts", _hosts), ".")

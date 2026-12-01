@@ -1,0 +1,42 @@
+// HUNT: T2-08 Data Factory management operations
+// MITRE ATT&CK: T1651, T1648, T1552
+// PURPOSE: Control-plane operations on Data Factory: pipeline, linked service, trigger and integration runtime changes and run requests. Control-plane success does not mean a pipeline ran or succeeded.
+// FINGERPRINT
+// TABLES: AzureActivity
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Caller:string, CallerIp:string, Operation:string, Status:string, Factory:string, AppId:string)[]),
+    (
+    AzureActivity
+    | where TimeGenerated between (_s .. _e)
+    | where OperationNameValue has "Microsoft.DataFactory"
+    | where ActivityStatusValue in~ ("Success", "Succeeded", "Failure", "Failed")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(CallerIpAddress))
+    | where array_length(ExIds) == 0 or not(tolower(Caller) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(CallerIpAddress) or (array_length(IocIds) > 0 and (tolower(Caller) in (IocIds) or Claims has_any (IocIds)))
+    | extend C = parse_json(Claims)
+    | extend AppId = tostring(C.appid), TokenId = tostring(C.uti), CallerObjectId = tostring(C["http://schemas.microsoft.com/identity/claims/objectidentifier"])
+    | project TimeGenerated, Caller = tostring(Caller), CallerIp = tostring(CallerIpAddress), Operation = tostring(OperationNameValue), Status = tostring(ActivityStatusValue), Factory = tostring(_ResourceId), AppId
+    )
+| summarize Events = count(), Succeeded = countif(Status in~ ("Success", "Succeeded")), Failed = countif(Status in~ ("Failure", "Failed")), Factories = make_set(Factory, 10), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Caller, AppId, CallerIp, Operation
+| extend Class = case(Operation has "createRun", "Pipeline run requested", Operation has "listauthkeys" or Operation has "getconnectioninfo", "Integration runtime key read", Operation has "linkedservices", "Linked service change", Operation has "pipelines", "Pipeline definition change", Operation has "triggers", "Trigger change", "Other")
+| project Caller, ["App ID"] = AppId, ["Caller IP"] = CallerIp, Class, Operation, Events, ["Control-Plane Succeeded"] = Succeeded, ["Control-Plane Failed"] = Failed, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 10 Factories"] = strcat_array(Factories, ", ")
+| extend Severity = iff(Class has_any ("Integration runtime key", "Linked service"), "High", "Medium")
+| sort by ["First Seen (UTC)"] asc
+| project-reorder Severity
+| take 100

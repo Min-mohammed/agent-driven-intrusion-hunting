@@ -1,0 +1,54 @@
+// HUNT: T6-08 Periodic fixed-interval outbound beacons and implant check-in paths
+// MITRE ATT&CK: T1071.001, T1029, T1059
+// PURPOSE: Outbound proxy traffic matching published implant check-in paths or truncated WebKit user agents, shell beacon loops carrying implant token headers, and non-browser processes opening TCP connections every 4 to 7 seconds with near-zero jitter.
+// FINGERPRINT
+// TABLES: DeviceNetworkEvents, CommonSecurityLog, DeviceProcessEvents
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let BeaconCand = union isfuzzy=true
+    (datatable(Host:string, Proc:string, RemoteIP:string)[]),
+    (
+    DeviceNetworkEvents
+    | where TimeGenerated between (_s .. _e)
+    | where ActionType == "ConnectionSuccess" and RemoteIPType == "Public"
+    | where not(tolower(InitiatingProcessFileName) in ("svchost.exe", "msmpeng.exe", "mssense.exe", "sensendr.exe", "chrome.exe", "msedge.exe", "firefox.exe", "teams.exe", "onedrive.exe"))
+    | summarize Cnt = count() by Host = tostring(DeviceName), Proc = tostring(InitiatingProcessFileName), RemoteIP = tostring(RemoteIP)
+    | where Cnt >= 120
+    | project Host, Proc, RemoteIP
+    );
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Host:string, Signal:string, Destination:string, Events:long, Detail:string)[]),
+    (
+    CommonSecurityLog
+    | where TimeGenerated between (_s .. _e)
+    | where RequestClientApplication == "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" or RequestURL has "/tasks?session_id=" or (RequestURL endswith "/check_in" and RequestMethod =~ "POST")
+    | summarize Events = count(), Urls = make_set(substring(RequestURL, 0, 200), 5), UAs = make_set(RequestClientApplication, 3), FirstSeen = min(TimeGenerated) by Host = tostring(SourceIP), Destination = tostring(coalesce(DestinationHostName, DestinationIP))
+    | project TimeGenerated = FirstSeen, Host, Signal = "Implant check-in path or truncated client string in proxy", Destination, Events, Detail = strcat(strcat_array(Urls, " | "), " UA: ", strcat_array(UAs, ", "))
+    ),
+    (
+    DeviceProcessEvents
+    | where TimeGenerated between (_s .. _e)
+    | where ProcessCommandLine has "X-Implant-Token" or (ProcessCommandLine has "/dev/urandom" and ProcessCommandLine has "check_in")
+    | project TimeGenerated, Host = tostring(DeviceName), Signal = "Implant shell beacon loop on host", Destination = tostring(FileName), Events = tolong(1), Detail = substring(tostring(ProcessCommandLine), 0, 300)
+    ),
+    (
+    DeviceNetworkEvents
+    | where TimeGenerated between (_s .. _e)
+    | where ActionType == "ConnectionSuccess" and RemoteIPType == "Public"
+    | where not(tolower(InitiatingProcessFileName) in ("svchost.exe", "msmpeng.exe", "mssense.exe", "sensendr.exe", "chrome.exe", "msedge.exe", "firefox.exe", "teams.exe", "onedrive.exe"))
+    | project TimeGenerated, Host = tostring(DeviceName), RemoteIP = tostring(RemoteIP), RemotePort = toint(RemotePort), Proc = tostring(InitiatingProcessFileName), Path = tostring(InitiatingProcessFolderPath)
+    | join kind=leftsemi BeaconCand on Host, Proc, RemoteIP
+    | sort by Host asc, Proc asc, RemoteIP asc, TimeGenerated asc
+    | extend Gap = todouble(datetime_diff("millisecond", TimeGenerated, prev(TimeGenerated))) / 1000.0
+    | where Host == prev(Host) and Proc == prev(Proc) and RemoteIP == prev(RemoteIP)
+    | summarize Events = count(), MeanGap = avg(Gap), StdGap = stdev(Gap), FirstSeen = min(TimeGenerated), Ports = make_set(RemotePort, 5), Path = take_any(Path) by Host, Proc, RemoteIP
+    | where Events >= 120 and MeanGap between (4.0 .. 7.0) and StdGap < 1.0
+    | project TimeGenerated = FirstSeen, Host, Signal = "Periodic ~5-second outbound connections without jitter", Destination = RemoteIP, Events, Detail = strcat(Proc, " (", Path, ") ports ", tostring(Ports), " mean ", round(MeanGap, 2), "s sd ", round(StdGap, 2), "s")
+    )
+| summarize Events = sum(Events), Details = make_set(Detail, 5), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Host, Signal, Destination
+| project Host, Signal, Destination, Events, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 5 Details"] = strcat_array(Details, " || ")
+| extend Severity = case(Signal startswith "Implant", "High", Signal startswith "Periodic", "Medium", "Low")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, Events desc
+| project-reorder Severity
+| take 100

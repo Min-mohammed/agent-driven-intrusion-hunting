@@ -1,0 +1,19 @@
+// HUNT: T0-02 AzureDiagnostics categories present
+// MITRE ATT&CK: TA0005
+// PURPOSE: Resource providers and log categories arriving in AzureDiagnostics, and which tabs use them.
+// COVERAGE
+// TABLES: AzureDiagnostics
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, ResourceProvider:string, Category:string, ResourceId:string)[]),
+    (
+    AzureDiagnostics
+    | where TimeGenerated between (_s .. _e)
+    | project TimeGenerated, ResourceProvider = tostring(ResourceProvider), Category = tostring(Category), ResourceId = tostring(_ResourceId)
+    )
+| summarize Rows = count(), Resources = dcount(ResourceId), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated) by ResourceProvider, Category
+| extend UsedBy = case(Category in~ ("FrontDoorAccessLog", "FrontdoorAccessLog", "ApplicationGatewayAccessLog"), "The Web, Credentials, Data and Sweep and investigate tabs (web view)", ResourceProvider =~ "MICROSOFT.KEYVAULT" and Category =~ "AuditEvent", "The Credentials, Azure, Persistence and Sweep and investigate tabs (Key Vault data plane)", ResourceProvider =~ "MICROSOFT.COGNITIVESERVICES", "The AI agents tab (AI service requests)", "Not used by this workbook")
+| project ["Resource Provider"] = ResourceProvider, Category, ["Used By"] = UsedBy, Rows, ["Distinct Resources"] = Resources, ["First Event (UTC)"] = format_datetime(FirstEvent, "yyyy-MM-dd HH:mm:ss"), ["Last Event (UTC)"] = format_datetime(LastEvent, "yyyy-MM-dd HH:mm:ss")
+| sort by ["Used By"] asc, Rows desc
+| take 200

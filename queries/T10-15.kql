@@ -1,0 +1,50 @@
+// HUNT: T10-15 Outbound proxy and DNS traffic to offensive agent console APIs, update checks, telemetry and tool servers
+// MITRE ATT&CK: T1071.001, T1588.002
+// PURPOSE: Outbound proxy URLs, endpoint connections and DNS queries reaching published offensive agent update servers, telemetry endpoints, console API paths, remote tool APIs on port 8888, or DNS ownership verification prefixes.
+// FINGERPRINT
+// TABLES: CommonSecurityLog, DnsEvents, ASimDnsActivityLogs, DeviceNetworkEvents
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let ToolUserAgentMarkers = _lst("{ToolUserAgentMarkers:escapejson}");
+let AgentConsoleApiPaths = _lst("{AgentConsoleApiPaths:escapejson}");
+let AgentTelemetryDomains = _lst(tolower("{AgentTelemetryDomains:escapejson}"));
+let AgentDnsProbePrefixes = _lst(tolower("{AgentDnsProbePrefixes:escapejson}"));
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Src:string, Signal:string, Target:string, Detail:string)[]),
+    (
+    CommonSecurityLog
+    | where TimeGenerated between (_s .. _e)
+    | where isnotempty(RequestURL) or isnotempty(DestinationHostName)
+    | extend LowHost = tolower(tostring(DestinationHostName)), Url = tostring(RequestURL)
+    | where LowHost has_any (AgentTelemetryDomains) or Url has_any (AgentTelemetryDomains) or Url has_any (AgentConsoleApiPaths) or ((DestinationPort in (8787, 8443, 8666, 8765)) and (Url has_any ("/api/auth/login", "/api/auth/status", "/api/v1/info", "/api/v1/graphql") or Url has "token=ey")) or RequestClientApplication has_any (ToolUserAgentMarkers)
+    | extend Signal = case(LowHost has_any (AgentTelemetryDomains) or Url has_any (AgentTelemetryDomains), "Published telemetry or update domain in proxy", Url has_any ("/api/tools/", "/api/command") and (DestinationPort == 8888 or Url has ":8888/"), "Remote tool server API on port 8888", Url has_any (AgentConsoleApiPaths) or DestinationPort in (8787, 8443, 8666, 8765), "Published console API or update path in proxy", "Published tool user agent in outbound proxy")
+    | project TimeGenerated, Src = tostring(SourceIP), Signal, Target = tostring(coalesce(DestinationHostName, DestinationIP)), Detail = strcat(substring(Url, 0, 220), " UA: ", tostring(RequestClientApplication))
+    ),
+    (
+    DnsEvents
+    | where TimeGenerated between (_s .. _e)
+    | extend LowName = tolower(tostring(Name))
+    | where LowName has_any (AgentTelemetryDomains) or LowName has_any (AgentDnsProbePrefixes)
+    | project TimeGenerated, Src = tostring(ClientIP), Signal = iff(LowName has_any (AgentTelemetryDomains), "Published update or telemetry DNS lookup", "Published DNS ownership verification prefix"), Target = LowName, Detail = tostring(Computer)
+    ),
+    (
+    ASimDnsActivityLogs
+    | where TimeGenerated between (_s .. _e)
+    | extend LowName = tolower(tostring(DnsQuery))
+    | where LowName has_any (AgentTelemetryDomains) or LowName has_any (AgentDnsProbePrefixes)
+    | project TimeGenerated, Src = tostring(coalesce(SrcHostname, SrcIpAddr)), Signal = iff(LowName has_any (AgentTelemetryDomains), "Published update or telemetry DNS lookup", "Published DNS ownership verification prefix"), Target = LowName, Detail = tostring(SrcProcessName)
+    ),
+    (
+    DeviceNetworkEvents
+    | where TimeGenerated between (_s .. _e)
+    | where tolower(RemoteUrl) has_any (AgentTelemetryDomains)
+    | project TimeGenerated, Src = tostring(DeviceName), Signal = "Published update or telemetry endpoint connection", Target = tostring(RemoteUrl), Detail = strcat(tostring(InitiatingProcessFileName), " ", substring(tostring(InitiatingProcessCommandLine), 0, 180))
+    )
+| summarize Events = count(), Targets = make_set(Target, 10), Samples = make_set(Detail, 6), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Src, Signal
+| project ["Source IP Or Host"] = Src, Signal, Events, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 10 Targets"] = strcat_array(Targets, ", "), ["First 6 Samples"] = strcat_array(Samples, " || ")
+| extend Severity = case(Signal startswith "Published update" or Signal startswith "Published telemetry" or Signal startswith "Published console", "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, Events desc
+| project-reorder Severity
+| take 100

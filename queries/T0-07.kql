@@ -1,0 +1,28 @@
+// HUNT: T0-07 Internet-facing devices and endpoint telemetry
+// MITRE ATT&CK: TA0005, T1190
+// PURPOSE: Devices that Defender for Endpoint has flagged as internet-facing in the range, and whether process events were received for them.
+// COVERAGE
+// TABLES: DeviceProcessEvents, DeviceInfo
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let Proc = union isfuzzy=true
+    (datatable(DeviceId:string, ProcEvents:long)[]),
+    (
+    DeviceProcessEvents
+    | where TimeGenerated between (_s .. _e)
+    | summarize ProcEvents = count() by DeviceId
+    | project DeviceId = tostring(DeviceId), ProcEvents = tolong(ProcEvents)
+    );
+union isfuzzy=true
+    (datatable(LastSeen:datetime, DeviceId:string, DeviceName:string, OSPlatform:string, DeviceType:string, PublicIP:string, OnboardingStatus:string, Reason:string)[]),
+    (
+    DeviceInfo
+    | where TimeGenerated between (_s .. _e)
+    | summarize FacingRecords = countif(IsInternetFacing == true), FacingReason = take_anyif(tostring(parse_json(tostring(AdditionalFields)).InternetFacingReason), IsInternetFacing == true), arg_max(TimeGenerated, DeviceName, OSPlatform, DeviceType, PublicIP, OnboardingStatus) by DeviceId
+    | where FacingRecords > 0
+    | project LastSeen = TimeGenerated, DeviceId = tostring(DeviceId), DeviceName = tostring(DeviceName), OSPlatform = tostring(OSPlatform), DeviceType = tostring(DeviceType), PublicIP = tostring(PublicIP), OnboardingStatus = tostring(OnboardingStatus), Reason = tostring(FacingReason)
+    )
+| join kind=leftouter Proc on DeviceId
+| project Device = DeviceName, ["OS Platform"] = OSPlatform, ["Device Type"] = DeviceType, ["Public IP"] = PublicIP, ["Onboarding Status"] = OnboardingStatus, ["Internet-Facing Reason"] = Reason, ["Process Events In Range"] = coalesce(ProcEvents, 0), ["Process Telemetry"] = iff(coalesce(ProcEvents, 0) > 0, "Present", "Missing: no process events in range"), ["Last Device Record (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss")
+| sort by ["Process Events In Range"] asc
+| take 500

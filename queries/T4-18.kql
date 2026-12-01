@@ -1,0 +1,56 @@
+// HUNT: T4-18 Password spray spread across many source addresses
+// MITRE ATT&CK: T1110.003
+// PURPOSE: Hours in which many addresses each failed sign-in for one or two accounts, compared with the baseline median for the same hour of the day.
+// FINGERPRINT
+// TABLES: SigninLogs, AADNonInteractiveUserSignInLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let _b = _s - coalesce(toint("{BaselineDays}"), 30) * 1d;
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let DistSprayMinIPs = coalesce(toint("{DistSprayMinIPs}"), 20);
+let DistSprayMinUsers = coalesce(toint("{DistSprayMinUsers}"), 30);
+let F = materialize(union isfuzzy=true
+    (datatable(IP:string, User:string, Hour:datetime, Fails:long)[]),
+    (
+    SigninLogs
+    | where TimeGenerated between (_b .. _e)
+    | where ResultType in ("50126", "50053", "50034", "50055", "50056", "50057")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(UserPrincipalName) in (ExIds) or tolower(UserId) in (ExIds))
+    | summarize Fails = count() by IP = tostring(IPAddress), User = tolower(tostring(UserPrincipalName)), Hour = bin(TimeGenerated, 1h)
+    ),
+    (
+    AADNonInteractiveUserSignInLogs
+    | where TimeGenerated between (_b .. _e)
+    | where ResultType in ("50126", "50053", "50034", "50055", "50056", "50057")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(UserPrincipalName) in (ExIds) or tolower(UserId) in (ExIds))
+    | summarize Fails = count() by IP = tostring(IPAddress), User = tolower(tostring(UserPrincipalName)), Hour = bin(TimeGenerated, 1h)
+    ));
+let PerIp = F | summarize Users = dcount(User), Fails = sum(Fails) by IP, Hour;
+let LowAcc = F
+| join kind=inner (PerIp | where Users <= 2 | project IP, Hour) on IP, Hour
+| summarize Accounts = dcount(User) by Hour;
+let H = PerIp
+| summarize Addresses = count(), LowAddresses = countif(Users <= 2), LowFails = sumif(Fails, Users <= 2), Failures = sum(Fails) by Hour
+| join kind=leftouter LowAcc on Hour
+| extend Accounts = coalesce(Accounts, tolong(0)), Hod = hourofday(Hour);
+let Med = H
+| where Hour < _s
+| summarize BaselineMedian = tolong(percentile(LowAddresses, 50)) by Hod;
+H
+| where Hour >= _s
+| join kind=leftouter Med on Hod
+| extend BaselineMedian = coalesce(BaselineMedian, tolong(0))
+| where LowAddresses >= DistSprayMinIPs and Accounts >= DistSprayMinUsers and LowAddresses >= 3 * BaselineMedian
+| project ["Hour (UTC)"] = format_datetime(Hour, "yyyy-MM-dd HH:mm:ss"), ["Addresses With One Or Two Accounts"] = LowAddresses, ["Baseline Median For This Hour Of Day"] = BaselineMedian, ["Times Baseline"] = iff(BaselineMedian > 0, round(1.0 * LowAddresses / BaselineMedian, 1), real(null)), ["Accounts Targeted By Those Addresses"] = Accounts, ["Failures From Those Addresses"] = LowFails, ["All Failing Addresses"] = Addresses, ["All Failures"] = Failures, ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", Hour > ContainmentTime, "Yes", "No")
+| extend Severity = iff(["Addresses With One Or Two Accounts"] >= 10 * ["Baseline Median For This Hour Of Day"] and ["Baseline Median For This Hour Of Day"] > 0, "High", "Medium")
+| sort by ["Hour (UTC)"] asc
+| project-reorder Severity
+| take 500

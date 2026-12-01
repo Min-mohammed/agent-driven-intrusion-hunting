@@ -1,0 +1,28 @@
+// HUNT: T3-14 RC4 service ticket requests across many services (Kerberoasting indicator)
+// MITRE ATT&CK: T1558.003
+// PURPOSE: Accounts that requested RC4-encrypted Kerberos service tickets for many distinct service accounts.
+// FINGERPRINT
+// TABLES: SecurityEvent
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let KerberoastMinServices = coalesce(toint("{KerberoastMinServices}"), 5);
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Account:string, ClientIp:string, Service:string, Computer:string)[]),
+    (
+    SecurityEvent
+    | where TimeGenerated between (_s .. _e)
+    | where EventID == 4769
+    | where EventData has "0x17"
+    | extend Enc = tostring(extract(@"<Data Name=""TicketEncryptionType"">([^<]+)</Data>", 1, EventData))
+    | where Enc == "0x17"
+    | where ServiceName !endswith "$" and ServiceName !~ "krbtgt"
+    | project TimeGenerated, Account = tostring(TargetUserName), ClientIp = replace_string(tostring(IpAddress), "::ffff:", ""), Service = tostring(ServiceName), Computer = tostring(Computer)
+    )
+| summarize Tickets = count(), Services = dcount(Service), ServiceSet = make_set(Service, 40), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Account, ClientIp
+| where Services >= KerberoastMinServices
+| project Account, ["Client IP"] = ClientIp, ["RC4 Tickets"] = Tickets, ["Distinct Services"] = Services, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["Minutes Between First And Last"] = tolong((LastSeen - FirstSeen) / 1m), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 40 Services"] = strcat_array(ServiceSet, ", ")
+| extend Severity = iff(["Distinct Services"] >= 3 * KerberoastMinServices, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Distinct Services"] desc
+| project-reorder Severity
+| take 100

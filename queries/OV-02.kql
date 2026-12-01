@@ -1,0 +1,50 @@
+// HUNT: OV-02 Alert clusters: several distinct alerts on one entity within minutes
+// MITRE ATT&CK: T1078, T1190, T1059, T1098
+// PURPOSE: Entities (host, account, address, Azure resource, cloud application, mailbox) that several distinct alerts named inside one window, with the alert names, products and how many are on the watch list.
+// FINGERPRINT
+// TABLES: SecurityAlert
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectAccounts = _arr(_i.acct);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let WatchAlertNames = _lst("{WatchAlertNames:escapejson}");
+let HasIPs = array_length(SuspectIPs) > 0;
+let HasAccounts = array_length(SuspectAccounts) > 0;
+let AlertClusterMinutes = coalesce(toint("{AlertClusterMinutes}"), 15);
+let AlertClusterMinAlerts = coalesce(toint("{AlertClusterMinAlerts}"), 3);
+let A = materialize(union isfuzzy=true
+    (datatable(SystemAlertId:string, FirstSeen:datetime, AlertName:string, Sev:string, Product:string, Tactics:string, Entities:string)[]),
+    (
+    SecurityAlert
+    | where TimeGenerated between (_s .. _e)
+    | summarize FirstSeen = min(TimeGenerated), arg_max(TimeGenerated, AlertName, AlertSeverity, ProductName, Tactics, Entities, StartTime) by SystemAlertId
+    | project SystemAlertId = tostring(SystemAlertId), FirstSeen = coalesce(StartTime, FirstSeen), AlertName = tostring(AlertName), Sev = tostring(AlertSeverity), Product = tostring(ProductName), Tactics = tostring(Tactics), Entities = tostring(Entities)
+    ));
+A
+| mv-expand E = parse_json(Entities)
+| extend EType = tolower(tostring(E.Type))
+| extend Entity = tolower(case(
+    EType == "host", iff(isnotempty(tostring(E.DnsDomain)), strcat(tostring(E.HostName), ".", tostring(E.DnsDomain)), tostring(E.HostName)),
+    EType == "account", case(isnotempty(tostring(E.UPNSuffix)), strcat(tostring(E.Name), "@", tostring(E.UPNSuffix)), isnotempty(tostring(E.AadUserId)), tostring(E.AadUserId), ""),
+    EType == "ip", tostring(E.Address),
+    EType == "azure-resource", tostring(E.ResourceId),
+    EType == "cloud-application", tostring(E.Name),
+    EType == "mailbox", tostring(E.MailboxPrimaryAddress),
+    ""))
+| where isnotempty(Entity)
+| summarize by SystemAlertId, FirstSeen, AlertName, Sev, Product, Tactics, EType, Entity
+| extend OnWatch = array_length(WatchAlertNames) > 0 and AlertName has_any (WatchAlertNames)
+| summarize Alerts = dcount(SystemAlertId), DistinctNames = dcount(AlertName), HighSev = dcountif(SystemAlertId, Sev =~ "High"), Watched = dcountif(AlertName, OnWatch), Names = make_set(AlertName, 15), Products = make_set(Product, 6), TacticSet = make_set(Tactics, 10), FirstAlert = min(FirstSeen), LastAlert = max(FirstSeen) by Entity, EType, Window = bin(FirstSeen, AlertClusterMinutes * 1m)
+| where DistinctNames >= AlertClusterMinAlerts
+| extend Suspect = (HasIPs and EType == "ip" and (tolower(Entity) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(Entity, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(Entity, SuspectV6), false))))) or (HasAccounts and Entity in (SuspectAccounts))
+| project Entity, ["Entity Type"] = EType, ["Window Start (UTC)"] = format_datetime(Window, "yyyy-MM-dd HH:mm:ss"), ["Distinct Alert Names"] = DistinctNames, Alerts, ["High Severity Alerts"] = HighSev, ["Alert Names On Watch List"] = Watched, ["Matches Suspect Value"] = iff(Suspect, "Yes", "No"), ["Last Alert (UTC)"] = format_datetime(LastAlert, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastAlert > ContainmentTime, "Yes", "No"), Products = strcat_array(Products, ", "), ["First 15 Alert Names"] = strcat_array(Names, " | "), Tactics = strcat_array(TacticSet, " | ")
+| extend Severity = case(["Matches Suspect Value"] == "Yes", "Critical", ["Alert Names On Watch List"] > 0 or ["High Severity Alerts"] > 0 or ["Distinct Alert Names"] >= 2 * AlertClusterMinAlerts, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Distinct Alert Names"] desc, ["Window Start (UTC)"] desc
+| project-reorder Severity
+| take 200

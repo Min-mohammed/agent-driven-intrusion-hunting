@@ -1,0 +1,30 @@
+// HUNT: T4-13 AD FS sign-ins from suspect addresses or accounts
+// MITRE ATT&CK: T1078.002, T1606.002
+// PURPOSE: AD FS sign-ins reported through Microsoft Entra Connect Health from the suspect IPs or for the suspect accounts.
+// IOC-DRIVEN
+// TABLES: ADFSSignInLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectAccounts = _arr(_i.acct);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let HasIPs = array_length(SuspectIPs) > 0;
+let HasAccounts = array_length(SuspectAccounts) > 0;
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Upn:string, IP:string, App:string, Resource:string, ResultType:string, Issuer:string)[]),
+    (
+    ADFSSignInLogs
+    | where TimeGenerated between (_s .. _e)
+    | where (HasIPs and (tolower(IPAddress) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(IPAddress, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(IPAddress, SuspectV6), false))))) or (HasAccounts and tolower(UserPrincipalName) in (SuspectAccounts))
+    | project TimeGenerated, Upn = tolower(tostring(UserPrincipalName)), IP = tostring(IPAddress), App = tostring(AppDisplayName), Resource = tostring(ResourceDisplayName), ResultType = tostring(ResultType), Issuer = tostring(TokenIssuerName)
+    )
+| summarize SignIns = count(), Succeeded = countif(ResultType == "0"), Resources = make_set(Resource, 10), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Upn, IP, App, Issuer
+| project Account = Upn, ["Source IP"] = IP, Application = App, ["Token Issuer"] = Issuer, ["Sign-ins"] = SignIns, Successful = Succeeded, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), Resources = strcat_array(Resources, ", ")
+| extend Severity = iff(Successful > 0, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, Successful desc
+| project-reorder Severity
+| take 100

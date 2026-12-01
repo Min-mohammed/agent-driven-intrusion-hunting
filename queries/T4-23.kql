@@ -1,0 +1,50 @@
+// HUNT: T4-23 Microsoft Graph requests by an application with a scripted client string: many requests or many refusals in an hour
+// MITRE ATT&CK: T1087.004, T1069.003, T1526
+// PURPOSE: Applications whose Graph requests carry a client string that scripts send by default and that made many requests, or had many requests refused, within one hour.
+// FINGERPRINT
+// TABLES: MicrosoftGraphActivityLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectAppIds = _arr(_i.app);
+let SuspectAccounts = _arr(_i.acct);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let ScriptedClientStrings = _lst("{ScriptedClientStrings:escapejson}");
+let HasIPs = array_length(SuspectIPs) > 0;
+let HasAppIds = array_length(SuspectAppIds) > 0;
+let HasAccounts = array_length(SuspectAccounts) > 0;
+let GraphScriptedMinRequests = coalesce(toint("{GraphScriptedMinRequests}"), 100);
+let GraphScriptedMinDenied = coalesce(toint("{GraphScriptedMinDenied}"), 20);
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, AppId:string, Identity:string, IP:string, Path:string, Status:int, UserAgent:string)[]),
+    (
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated between (_s .. _e) and UserAgent has_any (ScriptedClientStrings) and isnotempty(tostring(ServicePrincipalId))
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(AppId) in (ExIds) or tolower(ServicePrincipalId) in (ExIds) or tolower(UserId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IPAddress) or (array_length(IocIds) > 0 and (tolower(AppId) in (IocIds) or tolower(ServicePrincipalId) in (IocIds) or tolower(UserId) in (IocIds)))
+    | project TimeGenerated, AppId = tolower(tostring(AppId)), Identity = tolower(tostring(ServicePrincipalId)), IP = tostring(IPAddress), Path = tolower(tostring(split(RequestUri, "?")[0])), Status = toint(ResponseStatusCode), UserAgent = tostring(UserAgent)
+    )
+| summarize Requests = count(), Denied = countif(Status in (401, 403)), Endpoints = dcount(Path), Ips = make_set(IP, 5), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by AppId, Identity, UserAgent, Hour = bin(TimeGenerated, 1h)
+| extend RequestsPassed = Requests >= GraphScriptedMinRequests, DeniedPassed = Denied >= GraphScriptedMinDenied, Ip1 = tostring(Ips[0])
+| where RequestsPassed or DeniedPassed
+| extend Suspect = (HasIPs and (tolower(Ip1) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(Ip1, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(Ip1, SuspectV6), false))))) or (HasAppIds and (AppId in (SuspectAppIds) or Identity in (SuspectAppIds))) or (HasAccounts and Identity in (SuspectAccounts))
+| project ["App ID"] = AppId, ["Identity Object ID"] = Identity, ["User Agent"] = UserAgent, ["Hour (UTC)"] = format_datetime(Hour, "yyyy-MM-dd HH:mm"), Requests, ["Denied 401 403"] = Denied, ["Distinct Endpoints"] = Endpoints, ["Request Threshold Passed"] = RequestsPassed, ["Denial Threshold Passed"] = DeniedPassed, ["Matches Suspect List"] = Suspect, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 5 Source Addresses"] = strcat_array(Ips, ", ")
+| extend Severity = case(["Matches Suspect List"] == true or (["Request Threshold Passed"] == true and ["Denial Threshold Passed"] == true), "High", ["Denial Threshold Passed"] == true, "Medium", "Low")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Matches Suspect List"] desc, Requests desc
+| project-reorder Severity
+| extend ["Request Threshold Passed"] = iff(["Request Threshold Passed"] == true, "Yes", "No"), ["Denial Threshold Passed"] = iff(["Denial Threshold Passed"] == true, "Yes", "No"), ["Matches Suspect List"] = iff(["Matches Suspect List"] == true, "Yes", "No")
+| take 100

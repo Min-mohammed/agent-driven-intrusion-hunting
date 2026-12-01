@@ -1,0 +1,48 @@
+// HUNT: T3-09 Service principal credential failure followed by success
+// MITRE ATT&CK: T1078.004, T1110
+// PURPOSE: Applications that had credential failures and then a successful sign-in within the configured window.
+// FINGERPRINT
+// TABLES: AADServicePrincipalSignInLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let FailThenSuccessMinutes = coalesce(toint("{FailThenSuccessMinutes}"), 60);
+let Sp = materialize(union isfuzzy=true
+    (datatable(TimeGenerated:datetime, IP:string, AppId:string, Name:string, ResultType:string, KeyId:string, Resource:string)[]),
+    (
+    AADServicePrincipalSignInLogs
+    | where TimeGenerated between (_s .. _e)
+    | where ResultType == "0" or ResultType in ("7000215", "7000222", "700027", "700016", "7000112", "7000218")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(AppId) in (ExIds) or tolower(ServicePrincipalId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or array_length(IocIds) == 0 or tolower(AppId) in (IocIds) or tolower(ServicePrincipalId) in (IocIds)
+    | project TimeGenerated, IP = tostring(IPAddress), AppId = tostring(AppId), Name = tostring(ServicePrincipalName), ResultType = tostring(ResultType), KeyId = tostring(ServicePrincipalCredentialKeyId), Resource = tostring(ResourceDisplayName)
+    ));
+let Fail = Sp
+| where ResultType != "0"
+| summarize FailCount = count(), FirstFail = min(TimeGenerated), LastFail = max(TimeGenerated), FailIps = make_set(IP, 10), Codes = make_set(ResultType, 6) by AppId;
+Sp
+| where ResultType == "0"
+| join kind=inner Fail on AppId
+| where TimeGenerated > FirstFail and TimeGenerated <= LastFail + FailThenSuccessMinutes * 1m
+| summarize FirstSuccess = min(TimeGenerated), Successes = count(), SuccessIps = make_set(IP, 10), KeyIds = make_set(KeyId, 5), Resources = make_set(Resource, 10), FailIps = take_any(FailIps), Codes = take_any(Codes) by AppId, Name, FailCount, FirstFail, LastFail
+| extend SameAddress = array_length(set_intersect(SuccessIps, FailIps)) > 0
+| project Application = Name, ["App ID"] = AppId, Failures = FailCount, ["First Failure (UTC)"] = format_datetime(FirstFail, "yyyy-MM-dd HH:mm:ss"), ["First Success After Failure (UTC)"] = format_datetime(FirstSuccess, "yyyy-MM-dd HH:mm:ss"), ["Successes In Window"] = Successes, ["Success From A Failing Address"] = SameAddress, ["Error Codes"] = strcat_array(Codes, ", "), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", FirstSuccess > ContainmentTime, "Yes", "No"), ["Failing Addresses"] = strcat_array(FailIps, ", "), ["Successful Addresses"] = strcat_array(SuccessIps, ", "), ["Credential Key IDs"] = strcat_array(KeyIds, ", "), Resources = strcat_array(Resources, ", ")
+| extend Severity = iff(["Success From A Failing Address"] == true, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Success From A Failing Address"] desc, Failures desc
+| project-reorder Severity
+| extend ["Success From A Failing Address"] = iff(["Success From A Failing Address"] == true, "Yes", "No")
+| take 100

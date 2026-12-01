@@ -1,0 +1,5 @@
+resources
+| where type in~ ('microsoft.keyvault/vaults', 'microsoft.storage/storageaccounts', 'microsoft.web/sites', 'microsoft.cdn/profiles', 'microsoft.network/frontdoors', 'microsoft.network/applicationgateways', 'microsoft.containerservice/managedclusters', 'microsoft.datafactory/factories', 'microsoft.cognitiveservices/accounts')
+| summarize Resources = count() by ['Resource Type'] = tolower(type), ['Subscription ID'] = subscriptionId
+| order by ['Resource Type'] asc, Resources desc
+| limit 1000

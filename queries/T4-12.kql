@@ -1,0 +1,47 @@
+// HUNT: T4-12 On-premises Active Directory changes
+// MITRE ATT&CK: T1098, T1136.002, T1484.001, T1558.003
+// PURPOSE: New members of privileged groups, new accounts, service principal name changes and group policy object changes from domain controller security events.
+// FINGERPRINT
+// TABLES: SecurityEvent
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectAccounts = _arr(_i.acct);
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let ProbeNameMarkers = _lst("{ProbeNameMarkers:escapejson}");
+let PrivilegedGroups = _lst(tolower("{PrivilegedGroups:escapejson}"));
+let HasAccounts = array_length(SuspectAccounts) > 0;
+let SuspectSams = toscalar(print a = SuspectAccounts | mv-expand a to typeof(string) | summarize make_set(tostring(split(a, "@")[0]), 1000));
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Host:string, Change:string, Actor:string, Target:string, Detail:string)[]),
+    (
+    SecurityEvent
+    | where TimeGenerated between (_s .. _e)
+    | where EventID in (4728, 4732, 4756)
+    | where tolower(TargetUserName) in (PrivilegedGroups)
+    | project TimeGenerated, Host = tostring(Computer), Change = strcat("Member added to privileged group (", tostring(EventID), ")"), Actor = strcat(SubjectDomainName, @"\", SubjectUserName), Target = tostring(TargetUserName), Detail = strcat("Member: ", coalesce(MemberName, MemberSid))
+    ),
+    (
+    SecurityEvent
+    | where TimeGenerated between (_s .. _e)
+    | where EventID == 4720
+    | project TimeGenerated, Host = tostring(Computer), Change = "Account created (4720)", Actor = strcat(SubjectDomainName, @"\", SubjectUserName), Target = tostring(TargetUserName), Detail = iff(TargetUserName has_any (ProbeNameMarkers), "Name matches a probe or throwaway marker", "")
+    ),
+    (
+    SecurityEvent
+    | where TimeGenerated between (_s .. _e)
+    | where EventID == 5136
+    | where EventData has_any ("servicePrincipalName", "groupPolicyContainer", "msDS-AllowedToActOnBehalfOfOtherIdentity", "msDS-KeyCredentialLink")
+    | extend Attr = tostring(extract(@"<Data Name=""AttributeLDAPDisplayName"">([^<]*)</Data>", 1, EventData)), ObjDn = tostring(extract(@"<Data Name=""ObjectDN"">([^<]*)</Data>", 1, EventData)), ObjClass = tostring(extract(@"<Data Name=""ObjectClass"">([^<]*)</Data>", 1, EventData)), AttrValue = tostring(extract(@"<Data Name=""AttributeValue"">([^<]*)</Data>", 1, EventData))
+    | project TimeGenerated, Host = tostring(Computer), Change = case(Attr =~ "servicePrincipalName", "Service principal name changed (5136)", ObjClass =~ "groupPolicyContainer", "Group policy object changed (5136)", Attr =~ "msDS-AllowedToActOnBehalfOfOtherIdentity", "Resource-based delegation changed (5136)", Attr =~ "msDS-KeyCredentialLink", "Key credential link changed (5136)", "Directory object changed (5136)"), Actor = strcat(SubjectDomainName, @"\", SubjectUserName), Target = ObjDn, Detail = strcat(Attr, " = ", substring(AttrValue, 0, 200))
+    )
+| extend ActorSam = tolower(tostring(split(Actor, @"\")[1]))
+| extend Suspect = HasAccounts and (ActorSam in (SuspectSams) or ActorSam in (SuspectAccounts) or tolower(Target) has_any (SuspectAccounts))
+| project ["Event (UTC)"] = format_datetime(TimeGenerated, "yyyy-MM-dd HH:mm:ss"), ["Domain Controller"] = Host, Change, Actor, Target, Detail, ["Matches Suspect List"] = Suspect, ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", TimeGenerated > ContainmentTime, "Yes", "No")
+| extend Severity = iff(["Matches Suspect List"] == true, "High", "Medium")
+| sort by ["Event (UTC)"] asc
+| project-reorder Severity
+| extend ["Matches Suspect List"] = iff(["Matches Suspect List"] == true, "Yes", "No")
+| take 250

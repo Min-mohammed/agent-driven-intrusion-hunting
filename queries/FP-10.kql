@@ -1,0 +1,95 @@
+// HUNT: FP-10 Request parameters that point at a cloud metadata, instance identity or loopback address
+// MITRE ATT&CK: T1190, T1552.005
+// PURPOSE: Requests whose URL carries a metadata service address or path, or a loopback address as a URL value, as a parameter value, per source, host and path. Redirect and return address parameters are left out of the loopback check.
+// FINGERPRINT
+// TABLES: AzureDiagnostics, AGWAccessLogs, AppServiceHTTPLogs, W3CIISLog, CommonSecurityLog
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocUA = _arr(_i.ua);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let ExposedHosts = _lst(tolower("{ExposedHosts:escapejson}"));
+let WafProducts = _lst("{WafProducts:escapejson}");
+let InternalTargetMarkers = _lst("{InternalTargetMarkers:escapejson}");
+let HasHosts = array_length(ExposedHosts) > 0;
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, rSrc:string, rIp:string, rSock:string, rHost:string, rUrl:string, rQuery:string, rMethod:string, rStatus:string, rBytes:string, rUA:string, rSite:string)[]),
+    (
+    AzureDiagnostics
+    | where TimeGenerated between (_s .. _e)
+    | where Category in~ ("FrontDoorAccessLog", "FrontdoorAccessLog")
+    | extend rSrc = "Front Door access log", rIp = coalesce(tostring(column_ifexists("clientIp_s", "")), tostring(column_ifexists("clientIP_s", ""))), rSock = coalesce(tostring(column_ifexists("socketIp_s", "")), tostring(column_ifexists("socketIP_s", ""))), rHost = coalesce(tostring(column_ifexists("hostName_s", "")), tostring(column_ifexists("host_s", ""))), rUrl = tostring(column_ifexists("requestUri_s", "")), rQuery = "", rMethod = tostring(column_ifexists("httpMethod_s", "")), rStatus = coalesce(tostring(column_ifexists("httpStatusCode_s", "")), tostring(column_ifexists("httpStatusCode_d", ""))), rBytes = coalesce(tostring(column_ifexists("responseBytes_s", "")), tostring(column_ifexists("responseBytes_d", ""))), rUA = tostring(column_ifexists("userAgent_s", "")), rSite = Resource
+    | where rUrl has_any (InternalTargetMarkers) or rQuery has_any (InternalTargetMarkers) or rUrl has_any ("127.0.0.1", "localhost", "169.254", "metadata", "%31%32%37", "%31%36%39") or rQuery has_any ("127.0.0.1", "localhost", "169.254", "metadata", "%31%32%37", "%31%36%39")
+    | where url_decode(iff(isempty(rQuery), rUrl, strcat(rUrl, "?", rQuery))) has_any (InternalTargetMarkers) or url_decode(iff(isempty(rQuery), rUrl, strcat(rUrl, "?", rQuery))) matches regex @"(?i)=https?://(127\.0\.0\.1|localhost)"
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    AzureDiagnostics
+    | where TimeGenerated between (_s .. _e)
+    | where Category =~ "ApplicationGatewayAccessLog"
+    | extend rSrc = "Application Gateway access log (AzureDiagnostics)", rIp = coalesce(tostring(column_ifexists("clientIP_s", "")), tostring(column_ifexists("clientIp_s", ""))), rSock = "", rHost = coalesce(tostring(column_ifexists("originalHost_s", "")), tostring(column_ifexists("host_s", ""))), rUrl = tostring(column_ifexists("requestUri_s", "")), rQuery = coalesce(tostring(extract(@"\?(.*)$", 1, tostring(column_ifexists("originalRequestUriWithArgs_s", "")))), tostring(column_ifexists("requestQuery_s", ""))), rMethod = tostring(column_ifexists("httpMethod_s", "")), rStatus = tostring(column_ifexists("httpStatus_d", "")), rBytes = tostring(column_ifexists("sentBytes_d", "")), rUA = tostring(column_ifexists("userAgent_s", "")), rSite = Resource
+    | where rUrl has_any (InternalTargetMarkers) or rQuery has_any (InternalTargetMarkers) or rUrl has_any ("127.0.0.1", "localhost", "169.254", "metadata", "%31%32%37", "%31%36%39") or rQuery has_any ("127.0.0.1", "localhost", "169.254", "metadata", "%31%32%37", "%31%36%39")
+    | where url_decode(iff(isempty(rQuery), rUrl, strcat(rUrl, "?", rQuery))) has_any (InternalTargetMarkers) or url_decode(iff(isempty(rQuery), rUrl, strcat(rUrl, "?", rQuery))) matches regex @"(?i)=https?://(127\.0\.0\.1|localhost)"
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    AGWAccessLogs
+    | where TimeGenerated between (_s .. _e)
+    | extend rSrc = "Application Gateway access log (AGWAccessLogs)", rIp = ClientIp, rSock = "", rHost = coalesce(OriginalHost, Host), rUrl = RequestUri, rQuery = coalesce(tostring(extract(@"\?(.*)$", 1, OriginalRequestUriWithArgs)), RequestQuery), rMethod = HttpMethod, rStatus = tostring(HttpStatus), rBytes = tostring(SentBytes), rUA = UserAgent, rSite = _ResourceId
+    | where rUrl has_any (InternalTargetMarkers) or rQuery has_any (InternalTargetMarkers) or rUrl has_any ("127.0.0.1", "localhost", "169.254", "metadata", "%31%32%37", "%31%36%39") or rQuery has_any ("127.0.0.1", "localhost", "169.254", "metadata", "%31%32%37", "%31%36%39")
+    | where url_decode(iff(isempty(rQuery), rUrl, strcat(rUrl, "?", rQuery))) has_any (InternalTargetMarkers) or url_decode(iff(isempty(rQuery), rUrl, strcat(rUrl, "?", rQuery))) matches regex @"(?i)=https?://(127\.0\.0\.1|localhost)"
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    AppServiceHTTPLogs
+    | where TimeGenerated between (_s .. _e)
+    | extend rSrc = "App Service HTTP log", rIp = CIp, rSock = "", rHost = CsHost, rUrl = CsUriStem, rQuery = CsUriQuery, rMethod = CsMethod, rStatus = tostring(ScStatus), rBytes = tostring(ScBytes), rUA = UserAgent, rSite = _ResourceId
+    | where rUrl has_any (InternalTargetMarkers) or rQuery has_any (InternalTargetMarkers) or rUrl has_any ("127.0.0.1", "localhost", "169.254", "metadata", "%31%32%37", "%31%36%39") or rQuery has_any ("127.0.0.1", "localhost", "169.254", "metadata", "%31%32%37", "%31%36%39")
+    | where url_decode(iff(isempty(rQuery), rUrl, strcat(rUrl, "?", rQuery))) has_any (InternalTargetMarkers) or url_decode(iff(isempty(rQuery), rUrl, strcat(rUrl, "?", rQuery))) matches regex @"(?i)=https?://(127\.0\.0\.1|localhost)"
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    W3CIISLog
+    | where TimeGenerated between (_s .. _e)
+    | extend rSrc = "IIS log", rIp = cIP, rSock = "", rHost = csHost, rUrl = csUriStem, rQuery = csUriQuery, rMethod = csMethod, rStatus = scStatus, rBytes = tostring(scBytes), rUA = csUserAgent, rSite = Computer
+    | where rUrl has_any (InternalTargetMarkers) or rQuery has_any (InternalTargetMarkers) or rUrl has_any ("127.0.0.1", "localhost", "169.254", "metadata", "%31%32%37", "%31%36%39") or rQuery has_any ("127.0.0.1", "localhost", "169.254", "metadata", "%31%32%37", "%31%36%39")
+    | where url_decode(iff(isempty(rQuery), rUrl, strcat(rUrl, "?", rQuery))) has_any (InternalTargetMarkers) or url_decode(iff(isempty(rQuery), rUrl, strcat(rUrl, "?", rQuery))) matches regex @"(?i)=https?://(127\.0\.0\.1|localhost)"
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    CommonSecurityLog
+    | where TimeGenerated between (_s .. _e)
+    | where isnotempty(RequestURL)
+    | where DeviceProduct has_any (WafProducts) or DeviceVendor has_any (WafProducts)
+    | extend rSrc = strcat("CEF: ", DeviceVendor, " ", DeviceProduct), rIp = SourceIP, rSock = "", rHost = DestinationHostName, rUrl = RequestURL, rQuery = "", rMethod = RequestMethod, rStatus = EventOutcome, rBytes = tostring(SentBytes), rUA = RequestClientApplication, rSite = Computer
+    | where rUrl has_any (InternalTargetMarkers) or rQuery has_any (InternalTargetMarkers) or rUrl has_any ("127.0.0.1", "localhost", "169.254", "metadata", "%31%32%37", "%31%36%39") or rQuery has_any ("127.0.0.1", "localhost", "169.254", "metadata", "%31%32%37", "%31%36%39")
+    | where url_decode(iff(isempty(rQuery), rUrl, strcat(rUrl, "?", rQuery))) has_any (InternalTargetMarkers) or url_decode(iff(isempty(rQuery), rUrl, strcat(rUrl, "?", rQuery))) matches regex @"(?i)=https?://(127\.0\.0\.1|localhost)"
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    )
+| where not(HasHosts) or tolower(rHost) in (ExposedHosts)
+| where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(iff(isnotempty(rSock), rSock, rIp)))
+| where not(IocFilter) or TimeGenerated < _s or _isIocIP(iff(isnotempty(rSock), rSock, rIp)) or (array_length(IocUA) > 0 and rUA has_any (IocUA))
+| extend UriPath = tostring(extract(@"^(?:https?://[^/?]+)?([^?]*)", 1, rUrl)), UriQuery = iff(isnotempty(rQuery), rQuery, tostring(extract(@"\?(.*)$", 1, rUrl)))
+| project TimeGenerated, LogSource = rSrc, ClientIp = rIp, SocketIp = rSock, SrcIp = iff(isnotempty(rSock), rSock, rIp), Host = tolower(rHost), UriPath, UriQuery, Method = toupper(rMethod), Status = toint(todouble(rStatus)), ResponseBytes = tolong(todouble(rBytes)), UserAgent = rUA, Site = rSite
+| extend Decoded = url_decode(strcat(UriPath, "?", UriQuery))
+| extend Stripped = replace_regex(Decoded, @"(?i)([?&])(redirect_uri|post_logout_redirect_uri|returnurl)=[^&]*", @"\1")
+| extend Target = case(Decoded has_any (InternalTargetMarkers), "Metadata address or path", Stripped matches regex @"(?i)=https?://(127\.0\.0\.1|localhost)", "Loopback address as a parameter value", "")
+| where isnotempty(Target)
+| summarize Requests = count(), Successful = countif(Status between (200 .. 299)), Redirects = countif(Status between (300 .. 399)), Bytes = sum(ResponseBytes), Samples = make_set(substring(Decoded, 0, 300), 5), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by SrcIp, Host, UriPath, Target
+| project ["Source IP"] = SrcIp, Host, Path = UriPath, ["Matched Target"] = Target, Requests, Successful, Redirects, ["Bytes Returned"] = Bytes, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 5 Decoded Requests, 300 chars each"] = strcat_array(Samples, " | ")
+| extend Severity = iff(Successful > 0 and ["Matched Target"] startswith "Metadata", "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, Successful desc, Requests desc
+| project-reorder Severity
+| take 100

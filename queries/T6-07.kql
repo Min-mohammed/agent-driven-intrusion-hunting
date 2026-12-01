@@ -1,0 +1,56 @@
+// HUNT: T6-07 Mailbox access tied to suspect sessions
+// MITRE ATT&CK: T1114.002, T1114.003, T1564.008
+// PURPOSE: Exchange mailbox operations matched to suspect sign-in sessions by session ID, with a fallback match on account and address when the session ID is not present.
+// IOC-DRIVEN
+// TABLES: SigninLogs, AADNonInteractiveUserSignInLogs, OfficeActivity
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectAccounts = _arr(_i.acct);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let HasIPs = array_length(SuspectIPs) > 0;
+let HasAccounts = array_length(SuspectAccounts) > 0;
+let Sess = union isfuzzy=true
+    (datatable(SessionId:string, SignInUpn:string, SignInIp:string, FirstSignIn:datetime)[]),
+    (
+    SigninLogs
+    | where TimeGenerated between (_s .. _e)
+    | where ResultType == "0"
+    | where isnotempty(SessionId)
+    | where (HasIPs and (tolower(IPAddress) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(IPAddress, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(IPAddress, SuspectV6), false))))) or (HasAccounts and tolower(UserPrincipalName) in (SuspectAccounts))
+    | summarize FirstSignIn = min(TimeGenerated) by SessionId = tostring(SessionId), SignInUpn = tolower(tostring(UserPrincipalName)), SignInIp = tostring(IPAddress)
+    ),
+    (
+    AADNonInteractiveUserSignInLogs
+    | where TimeGenerated between (_s .. _e)
+    | where ResultType == "0"
+    | where isnotempty(SessionId)
+    | where (HasIPs and (tolower(IPAddress) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(IPAddress, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(IPAddress, SuspectV6), false))))) or (HasAccounts and tolower(UserPrincipalName) in (SuspectAccounts))
+    | summarize FirstSignIn = min(TimeGenerated) by SessionId = tostring(SessionId), SignInUpn = tolower(tostring(UserPrincipalName)), SignInIp = tostring(IPAddress)
+    )
+| summarize FirstSignIn = min(FirstSignIn), SignInIps = make_set(SignInIp, 5) by SessionId, SignInUpn;
+let Mail = union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Upn:string, Mailbox:string, ClientIp:string, Operation:string, SessionId:string, ClientApp:string, AccessType:string)[]),
+    (
+    OfficeActivity
+    | where TimeGenerated between (_s .. _e)
+    | where OfficeWorkload == "Exchange"
+    | where Operation in ("MailItemsAccessed", "AttachmentAccess", "Send", "SendAs", "SendOnBehalf", "New-InboxRule", "Set-InboxRule", "UpdateInboxRules", "HardDelete", "SearchQueryInitiatedExchange")
+    | project TimeGenerated, Upn = tolower(tostring(UserId)), Mailbox = tolower(tostring(MailboxOwnerUPN)), ClientIp = tostring(extract(@"^\[?(\d+\.\d+\.\d+\.\d+|[0-9a-fA-F:]+)\]?", 1, tostring(coalesce(ClientIP, Client_IPAddress, ActorIpAddress)))), Operation = tostring(Operation), SessionId = tostring(AppAccessContext.AADSessionId), ClientApp = coalesce(tostring(AppAccessContext.ClientAppId), AppId), AccessType = tostring(extract(@"MailAccessType""\s*,\s*""Value""\s*:\s*""(\w+)", 1, tostring(OperationProperties)))
+    );
+Mail
+| join kind=leftouter Sess on SessionId
+| extend SessionMatch = isnotempty(SessionId) and isnotnull(FirstSignIn)
+| extend FallbackMatch = (HasAccounts and (Upn in (SuspectAccounts) or Mailbox in (SuspectAccounts))) or (HasIPs and (tolower(ClientIp) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ClientIp, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ClientIp, SuspectV6), false)))))
+| where SessionMatch or FallbackMatch
+| extend Basis = iff(SessionMatch, "Session ID", "Account or address only (session ID not available: telemetry limitation)")
+| summarize Events = count(), AccessTypes = make_set(AccessType, 4), Sessions = dcount(SessionId), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Upn, Mailbox, Operation, ClientIp, ClientApp, Basis
+| project Account = Upn, Mailbox, Operation, ["Client IP"] = ClientIp, ["Client App ID"] = ClientApp, ["Match Basis"] = Basis, Events, ["Mail Access Types"] = strcat_array(AccessTypes, ", "), ["Distinct Sessions"] = Sessions, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No")
+| extend Severity = iff(["Match Basis"] startswith "Session", "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Match Basis"] desc, ["First Seen (UTC)"] asc
+| project-reorder Severity
+| take 200

@@ -1,0 +1,107 @@
+// HUNT: T4-22 Failed sign-ins from one user agent across many accounts, where that user agent never had a successful sign-in before the hunt window
+// MITRE ATT&CK: T1110.003
+// PURPOSE: User agents that failed sign-in for many accounts within a 24 hour window, in a burst of 10 to 180 minutes, and that had no successful sign-in in the baseline; with the number of accounts that signed in successfully with the same user agent from the first failure of the burst onward.
+// FINGERPRINT
+// TABLES: SigninLogs, AADNonInteractiveUserSignInLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let _b = _s - coalesce(toint("{BaselineDays}"), 30) * 1d;
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let UaSprayMinFailures = coalesce(toint("{UaSprayMinFailures}"), 50);
+let UaSprayMinUsers = coalesce(toint("{UaSprayMinUsers}"), 25);
+let Burst = materialize(union isfuzzy=true
+    (datatable(TimeGenerated:datetime, IP:string, Upn:string, UserAgent:string)[]),
+    (
+    SigninLogs
+    | where TimeGenerated between (_s .. _e)
+    | where ResultType in ("50126", "50053", "50034", "50055", "50056", "50057")
+    | where isnotempty(UserAgent)
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(UserPrincipalName) in (ExIds) or tolower(UserId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IPAddress) or (array_length(IocIds) > 0 and (tolower(UserPrincipalName) in (IocIds) or tolower(UserId) in (IocIds)))
+    | project TimeGenerated, IP = tostring(IPAddress), Upn = tolower(tostring(UserPrincipalName)), UserAgent = tostring(UserAgent)
+    ),
+    (
+    AADNonInteractiveUserSignInLogs
+    | where TimeGenerated between (_s .. _e)
+    | where ResultType in ("50126", "50053", "50034", "50055", "50056", "50057")
+    | where isnotempty(UserAgent)
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(UserPrincipalName) in (ExIds) or tolower(UserId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IPAddress) or (array_length(IocIds) > 0 and (tolower(UserPrincipalName) in (IocIds) or tolower(UserId) in (IocIds)))
+    | project TimeGenerated, IP = tostring(IPAddress), Upn = tolower(tostring(UserPrincipalName)), UserAgent = tostring(UserAgent)
+    )
+| summarize N = count(), F = min(TimeGenerated), L = max(TimeGenerated) by UserAgent, Upn, IP, H = bin(TimeGenerated, 1h)
+| mv-expand W = pack_array(bin(H, 1d), bin(H + 12h, 1d) - 12h) to typeof(datetime)
+| summarize Failures = sum(N), Users = dcount(Upn), Addresses = dcount(IP), Ips = make_set(IP, 5), FirstSeen = min(F), LastSeen = max(L) by UserAgent, W
+| where Failures >= UaSprayMinFailures and Users >= UaSprayMinUsers and (LastSeen - FirstSeen) / 1m between (10 .. 180)
+| summarize arg_max(Failures, Users, Addresses, Ips, FirstSeen, LastSeen) by UserAgent);
+let BurstUa = Burst | distinct UserAgent;
+let Good = union isfuzzy=true
+    (datatable(TimeGenerated:datetime, IP:string, Upn:string, UserAgent:string)[]),
+    (
+    SigninLogs
+    | where TimeGenerated between (_b .. _s)
+    | where ResultType == "0"
+    | where UserAgent in (BurstUa)
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(UserPrincipalName) in (ExIds) or tolower(UserId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IPAddress) or (array_length(IocIds) > 0 and (tolower(UserPrincipalName) in (IocIds) or tolower(UserId) in (IocIds)))
+    | project TimeGenerated, IP = tostring(IPAddress), Upn = tolower(tostring(UserPrincipalName)), UserAgent = tostring(UserAgent)
+    ),
+    (
+    AADNonInteractiveUserSignInLogs
+    | where TimeGenerated between (_b .. _s)
+    | where ResultType == "0"
+    | where UserAgent in (BurstUa)
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(UserPrincipalName) in (ExIds) or tolower(UserId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IPAddress) or (array_length(IocIds) > 0 and (tolower(UserPrincipalName) in (IocIds) or tolower(UserId) in (IocIds)))
+    | project TimeGenerated, IP = tostring(IPAddress), Upn = tolower(tostring(UserPrincipalName)), UserAgent = tostring(UserAgent)
+    ) | distinct UserAgent;
+let Then = union isfuzzy=true
+    (datatable(TimeGenerated:datetime, IP:string, Upn:string, UserAgent:string)[]),
+    (
+    SigninLogs
+    | where TimeGenerated between (_s .. _e)
+    | where ResultType == "0"
+    | where UserAgent in (BurstUa)
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(UserPrincipalName) in (ExIds) or tolower(UserId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IPAddress) or (array_length(IocIds) > 0 and (tolower(UserPrincipalName) in (IocIds) or tolower(UserId) in (IocIds)))
+    | project TimeGenerated, IP = tostring(IPAddress), Upn = tolower(tostring(UserPrincipalName)), UserAgent = tostring(UserAgent)
+    ),
+    (
+    AADNonInteractiveUserSignInLogs
+    | where TimeGenerated between (_s .. _e)
+    | where ResultType == "0"
+    | where UserAgent in (BurstUa)
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(UserPrincipalName) in (ExIds) or tolower(UserId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IPAddress) or (array_length(IocIds) > 0 and (tolower(UserPrincipalName) in (IocIds) or tolower(UserId) in (IocIds)))
+    | project TimeGenerated, IP = tostring(IPAddress), Upn = tolower(tostring(UserPrincipalName)), UserAgent = tostring(UserAgent)
+    )
+| join kind=inner (Burst | project UserAgent, BurstStart = FirstSeen) on UserAgent
+| where TimeGenerated >= BurstStart
+| summarize ThenSucceeded = dcount(Upn) by UserAgent;
+Burst
+| join kind=leftanti Good on UserAgent
+| join kind=leftouter Then on UserAgent
+| project ["User Agent"] = UserAgent, Failures, ["Accounts Targeted"] = Users, ["Accounts That Then Succeeded"] = coalesce(ThenSucceeded, tolong(0)), ["Source Addresses"] = Addresses, ["Minutes From First To Last"] = round((LastSeen - FirstSeen) / 1m, 0), ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 5 Addresses"] = strcat_array(Ips, ", ")
+| extend Severity = iff(["Source Addresses"] >= 5 or ["Accounts That Then Succeeded"] > 0, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Accounts That Then Succeeded"] desc, ["Source Addresses"] desc, Failures desc
+| project-reorder Severity
+| take 100

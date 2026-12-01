@@ -1,0 +1,26 @@
+// HUNT: T10-06 AI service request volume by caller address
+// MITRE ATT&CK: T1496, T1078, T1552
+// PURPOSE: Requests to Azure AI services from the resource diagnostic logs, per resource, caller address and operation, compared with the baseline window.
+// FINGERPRINT
+// TABLES: AzureDiagnostics
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let _b = _s - coalesce(toint("{BaselineDays}"), 30) * 1d;
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Resource:string, Category:string, Operation:string, CallerIp:string, Result:string, Model:string)[]),
+    (
+    AzureDiagnostics
+    | where TimeGenerated between (_b .. _e)
+    | where ResourceProvider =~ "MICROSOFT.COGNITIVESERVICES"
+    | where Category in~ ("RequestResponse", "Audit")
+    | project TimeGenerated, Resource = tostring(Resource), Category = tostring(Category), Operation = tostring(OperationName), CallerIp = tostring(CallerIPAddress), Result = tostring(ResultSignature), Model = tostring(extract(@"modelDeploymentName""\s*:\s*""([^""]+)", 1, tostring(column_ifexists("properties_s", ""))))
+    )
+| summarize RangeRequests = countif(TimeGenerated >= _s), BaselineRequests = countif(TimeGenerated < _s), Failed = countif(TimeGenerated >= _s and isnotempty(Result) and Result !startswith "2"), Models = make_set_if(Model, isnotempty(Model), 10), FirstSeen = minif(TimeGenerated, TimeGenerated >= _s), LastSeen = maxif(TimeGenerated, TimeGenerated >= _s) by Resource, Category, Operation, CallerIp
+| where RangeRequests > 0
+| extend Assessment = iff(BaselineRequests == 0, "Caller address and operation not seen in baseline", "Seen in baseline")
+| project ["AI Resource"] = Resource, ["Log Category"] = Category, Operation, ["Caller IP"] = CallerIp, Assessment, ["Requests In Range"] = RangeRequests, ["Requests In Baseline"] = BaselineRequests, ["Failed In Range"] = Failed, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["Model Deployments"] = strcat_array(Models, ", ")
+| extend Severity = iff(Assessment startswith "Caller address and operation not seen", "Medium", "Low")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, Assessment asc, ["Requests In Range"] desc
+| project-reorder Severity
+| take 100

@@ -1,0 +1,105 @@
+// HUNT: T5-13 Source control secret alert followed by a workload identity sign-in from a new address
+// MITRE ATT&CK: T1552.001, T1078.004
+// PURPOSE: Secret scanning alerts in the source control audit log, matched to successful workload identity sign-ins in the time after the alert from an address the application did not use in the baseline window, or from a reported address, with Key Vault reads by the same application.
+// FINGERPRINT
+// TABLES: GitHubAuditLogsV2_CL, GitHubAuditLogsV3_CL, GitHubAuditLogPolling_CL, AADServicePrincipalSignInLogs, AzureDiagnostics, AZKVAuditLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let _b = _s - coalesce(toint("{BaselineDays}"), 30) * 1d;
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let ReportedInfraIPs = _lst(tolower("{ReportedInfraIPs:escapejson}"));
+let ExposureToSignInMinutes = coalesce(toint("{ExposureToSignInMinutes}"), 10);
+let Win = max_of(ExposureToSignInMinutes, 1) * 1m;
+let Alerts = union isfuzzy=true
+    (datatable(EventTime:datetime, Action:string, Actor:string, Repo:string, Org:string, Runner:string, IP:string)[]),
+    (
+    GitHubAuditLogsV2_CL
+    | where TimeGenerated between (_s .. _e)
+    | extend EventTime = coalesce(unixtime_milliseconds_todatetime(todouble(column_ifexists("CreatedAt", real(null)))), TimeGenerated)
+    | project EventTime, Action = tostring(column_ifexists("Action", "")), Actor = tostring(column_ifexists("Actor", "")), Repo = tostring(column_ifexists("Repo", "")), Org = tostring(column_ifexists("Org", "")), Runner = tostring(column_ifexists("RunnerName", "")), IP = tostring(column_ifexists("ActorIp", ""))
+    ),
+    (
+    GitHubAuditLogsV3_CL
+    | where TimeGenerated between (_s .. _e)
+    | extend EventTime = coalesce(unixtime_milliseconds_todatetime(todouble(column_ifexists("CreatedAt", real(null)))), TimeGenerated)
+    | project EventTime, Action = tostring(column_ifexists("Action", "")), Actor = tostring(column_ifexists("Actor", "")), Repo = tostring(column_ifexists("Repo", "")), Org = tostring(column_ifexists("Org", "")), Runner = tostring(column_ifexists("RunnerName", "")), IP = tostring(column_ifexists("ActorIp", ""))
+    ),
+    (
+    GitHubAuditLogPolling_CL
+    | where TimeGenerated between (_s .. _e)
+    | extend EventTime = coalesce(unixtime_milliseconds_todatetime(todouble(column_ifexists("created_at_d", real(null)))), TimeGenerated)
+    | project EventTime, Action = tostring(column_ifexists("action_s", "")), Actor = tostring(column_ifexists("actor_s", "")), Repo = tostring(column_ifexists("repo_s", "")), Org = tostring(column_ifexists("org_s", "")), Runner = tostring(column_ifexists("runner_name_s", "")), IP = tostring(column_ifexists("actor_ip_s", ""))
+    )
+| where Action startswith "secret_scanning_alert" and Action endswith "create"
+| project ExposureTime = EventTime, Repo, Actor
+| mv-expand Bin = pack_array(bin(ExposureTime, Win), bin(ExposureTime, Win) + Win) to typeof(datetime);
+let Sp = materialize(union isfuzzy=true
+    (datatable(TimeGenerated:datetime, AppId:string, Name:string, IP:string)[]),
+    (
+    AADServicePrincipalSignInLogs
+    | where TimeGenerated between (_b .. _e)
+    | where ResultType == "0"
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(AppId) in (ExIds) or tolower(ServicePrincipalId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IPAddress) or (array_length(IocIds) > 0 and (tolower(AppId) in (IocIds) or tolower(ServicePrincipalId) in (IocIds)))
+    | project TimeGenerated, AppId = tolower(tostring(AppId)), Name = tostring(ServicePrincipalName), IP = tostring(IPAddress)
+    ));
+let Known = Sp | where TimeGenerated < _s | distinct AppId, IP | extend KnownIp = true;
+let Base = Sp | where TimeGenerated < _s | summarize BaseSignIns = count() by AppId;
+let Reads = union isfuzzy=true
+    (datatable(TimeGenerated:datetime, kOp:string, kIp:string, kApp:string, kOid:string, kUpn:string, kStatus:string, kSig:string, kUri:string, kVault:string, kRid:string)[]),
+    (
+    AzureDiagnostics
+    | where TimeGenerated between (_s .. _e)
+    | where ResourceProvider =~ "MICROSOFT.KEYVAULT"
+    | extend kOp = OperationName, kIp = CallerIPAddress, kApp = tostring(column_ifexists("identity_claim_appid_g", "")), kOid = coalesce(tostring(column_ifexists("identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g", "")), tostring(column_ifexists("identity_claim_oid_g", ""))), kUpn = coalesce(tostring(column_ifexists("identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s", "")), tostring(column_ifexists("identity_claim_upn_s", ""))), kStatus = tostring(column_ifexists("httpStatusCode_d", "")), kSig = ResultSignature, kUri = tostring(column_ifexists("requestUri_s", "")), kVault = Resource, kRid = _ResourceId
+    | where kOp in ("SecretGet", "SecretList", "SecretListVersions", "SecretBackup", "KeyGet", "KeyList", "KeyBackup", "KeyUnwrap", "KeyDecrypt", "CertificateGet", "CertificateList", "CertificateBackup")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(kIp))
+    | where array_length(ExIds) == 0 or not(tolower(kApp) in (ExIds) or tolower(kOid) in (ExIds) or tolower(kUpn) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(kIp) or (array_length(IocIds) > 0 and (tolower(kApp) in (IocIds) or tolower(kOid) in (IocIds) or tolower(kUpn) in (IocIds)))
+    | project TimeGenerated, kOp, kIp, kApp, kOid, kUpn, kStatus, kSig, kUri, kVault, kRid
+    ),
+    (
+    AZKVAuditLogs
+    | where TimeGenerated between (_s .. _e)
+    | extend kOp = OperationName, kIp = CallerIpAddress, kApp = tostring(Identity.claim.appid), kOid = coalesce(tostring(Identity.claim["http://schemas.microsoft.com/identity/claims/objectidentifier"]), tostring(Identity.claim.oid)), kUpn = tostring(Identity.claim["http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn"]), kStatus = tostring(HttpStatusCode), kSig = ResultSignature, kUri = RequestUri, kVault = tostring(split(_ResourceId, "/")[8]), kRid = _ResourceId
+    | where kOp in ("SecretGet", "SecretList", "SecretListVersions", "SecretBackup", "KeyGet", "KeyList", "KeyBackup", "KeyUnwrap", "KeyDecrypt", "CertificateGet", "CertificateList", "CertificateBackup")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(kIp))
+    | where array_length(ExIds) == 0 or not(tolower(kApp) in (ExIds) or tolower(kOid) in (ExIds) or tolower(kUpn) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(kIp) or (array_length(IocIds) > 0 and (tolower(kApp) in (IocIds) or tolower(kOid) in (IocIds) or tolower(kUpn) in (IocIds)))
+    | project TimeGenerated, kOp, kIp, kApp, kOid, kUpn, kStatus, kSig, kUri, kVault, kRid
+    )
+| project TimeGenerated, Vault = toupper(tostring(kVault)), VaultId = tolower(tostring(kRid)), Operation = tostring(kOp), CallerIp = tostring(kIp), AppId = tolower(tostring(kApp)), ObjectId = tolower(tostring(kOid)), Upn = tolower(tostring(kUpn)), Status = toint(todouble(kStatus)), ResultSig = tostring(kSig), RequestUri = tostring(kUri)
+| where Status between (200 .. 299) and isnotempty(AppId)
+| summarize Cnt = count() by AppId, KvTime = bin(TimeGenerated, 1m);
+Alerts
+| join kind=inner (Sp | where TimeGenerated >= _s | extend Bin = bin(TimeGenerated, Win)) on Bin
+| where TimeGenerated between (ExposureTime .. (ExposureTime + Win))
+| join kind=leftouter Known on AppId, IP
+| join kind=leftouter Base on AppId
+| extend NewIp = isnull(KnownIp) and isnotnull(BaseSignIns) and isnotempty(IP), ReportedIp = array_length(ReportedInfraIPs) > 0 and IP in (ReportedInfraIPs)
+| where NewIp or ReportedIp
+| summarize SignIns = count(), FirstSignIn = min(TimeGenerated) by ExposureTime, Repo, Actor, AppId, Name, IP, NewIp, ReportedIp
+| join kind=leftouter Reads on AppId
+| extend InWindow = isnotnull(KvTime) and KvTime between (bin(FirstSignIn, 1m) .. (FirstSignIn + 30m))
+| summarize KvReads = sumif(Cnt, InWindow), FirstKv = minif(KvTime, InWindow), SignIns = take_any(SignIns), FirstSignIn = take_any(FirstSignIn) by ExposureTime, Repo, Actor, AppId, Name, IP, NewIp, ReportedIp
+| project ["Alert (UTC)"] = format_datetime(ExposureTime, "yyyy-MM-dd HH:mm:ss"), Repository = Repo, Actor, ["Service Principal"] = Name, ["App ID"] = AppId, ["Source IP"] = IP, ["Sign-ins In Window"] = SignIns, ["Seconds From Alert To First Sign-in"] = round((FirstSignIn - ExposureTime) / 1s, 0), ["New Address For Application"] = NewIp, ["On Reported Infrastructure List"] = ReportedIp, ["Key Vault Reads Within 30 Minutes"] = KvReads, ["First Sign-in (UTC)"] = format_datetime(FirstSignIn, "yyyy-MM-dd HH:mm:ss"), ["First Key Vault Read (UTC)"] = format_datetime(FirstKv, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", FirstSignIn > ContainmentTime, "Yes", "No")
+| extend Severity = case(["Key Vault Reads Within 30 Minutes"] > 0 and ["New Address For Application"] == true, "High", ["New Address For Application"] == true, "Medium", "Low")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Key Vault Reads Within 30 Minutes"] desc, ["Seconds From Alert To First Sign-in"] asc
+| project-reorder Severity
+| extend ["New Address For Application"] = iff(["New Address For Application"] == true, "Yes", "No"), ["On Reported Infrastructure List"] = iff(["On Reported Infrastructure List"] == true, "Yes", "No")
+| take 100

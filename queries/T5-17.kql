@@ -1,0 +1,45 @@
+// HUNT: T5-17 Azure resources created with machine-style names
+// MITRE ATT&CK: T1036, T1578
+// PURPOSE: Successful create or update operations on resources whose name is the letter i followed by four to six digits and an optional suffix, per caller and address.
+// FINGERPRINT
+// TABLES: AzureActivity
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectAccounts = _arr(_i.acct);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let HasIPs = array_length(SuspectIPs) > 0;
+let HasAccounts = array_length(SuspectAccounts) > 0;
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Caller:string, IP:string, Op:string, ResName:string, ResId:string)[]),
+    (
+    AzureActivity
+    | where TimeGenerated between (_s .. _e)
+    | where OperationNameValue endswith "/write" and ActivityStatusValue in~ ("Success", "Succeeded")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(CallerIpAddress))
+    | where array_length(ExIds) == 0 or not(tolower(Caller) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(CallerIpAddress) or (array_length(IocIds) > 0 and (tolower(Caller) in (IocIds) or Claims has_any (IocIds)))
+    | extend ResName = tolower(tostring(split(_ResourceId, "/")[-1]))
+    | where ResName matches regex @"^i[0-9]{4,6}([a-z0-9][a-z0-9_-]*)?$"
+    | project TimeGenerated, Caller = tostring(Caller), IP = tostring(CallerIpAddress), Op = tostring(OperationNameValue), ResName, ResId = tostring(_ResourceId)
+    )
+| extend Suspect = (HasAccounts and tolower(Caller) in (SuspectAccounts)) or (HasIPs and (tolower(IP) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(IP, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(IP, SuspectV6), false)))))
+| summarize Resources = dcount(ResId), Names = make_set(ResName, 15), Ops = make_set(Op, 5), SuspectRows = countif(Suspect), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Caller, IP
+| project Caller, ["Source IP"] = IP, ["Distinct Resources"] = Resources, ["Matches Suspect List"] = SuspectRows > 0, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 15 Resource Names"] = strcat_array(Names, ", "), ["First 5 Operations"] = strcat_array(Ops, ", ")
+| extend Severity = iff(["Matches Suspect List"] == true, "Medium", "Low")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Distinct Resources"] desc
+| project-reorder Severity
+| extend ["Matches Suspect List"] = iff(["Matches Suspect List"] == true, "Yes", "No")
+| take 100

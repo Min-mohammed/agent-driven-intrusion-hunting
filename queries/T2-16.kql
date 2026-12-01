@@ -1,0 +1,103 @@
+// HUNT: T2-16 Host opening an outbound connection to an external address that recently probed web applications
+// MITRE ATT&CK: T1071, T1190, T1059
+// PURPOSE: Monitored hosts that initiated an outbound public connection to an IP address that sent web requests to your estate during or within 24 hours before the connection, with published worker callback ports flagged.
+// FINGERPRINT
+// TABLES: DeviceNetworkEvents, AzureDiagnostics, AGWAccessLogs, AppServiceHTTPLogs, W3CIISLog, CommonSecurityLog
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocUA = _arr(_i.ua);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let ExposedHosts = _lst(tolower("{ExposedHosts:escapejson}"));
+let WafProducts = _lst("{WafProducts:escapejson}");
+let ReportedInfraIPs = _lst(tolower("{ReportedInfraIPs:escapejson}"));
+let HasIPs = array_length(SuspectIPs) > 0;
+let HasHosts = array_length(ExposedHosts) > 0;
+let Net = materialize(union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Host:string, SrcIp:string, RemotePort:int, Process:string, Cmd:string)[]),
+    (
+    DeviceNetworkEvents
+    | where TimeGenerated between (_s .. _e)
+    | where ActionType in ("ConnectionSuccess", "ConnectionAttempt") and RemoteIPType == "Public"
+    | project TimeGenerated, Host = tostring(DeviceName), SrcIp = tostring(RemoteIP), RemotePort = toint(RemotePort), Process = tostring(InitiatingProcessFileName), Cmd = substring(tostring(InitiatingProcessCommandLine), 0, 200)
+    ));
+let OutIps = Net | distinct SrcIp;
+let Probers = union isfuzzy=true
+    (datatable(TimeGenerated:datetime, rSrc:string, rIp:string, rSock:string, rHost:string, rUrl:string, rQuery:string, rMethod:string, rStatus:string, rBytes:string, rUA:string, rSite:string)[]),
+    (
+    AzureDiagnostics
+    | where TimeGenerated between (_s .. _e)
+    | where Category in~ ("FrontDoorAccessLog", "FrontdoorAccessLog")
+    | extend rSrc = "Front Door access log", rIp = coalesce(tostring(column_ifexists("clientIp_s", "")), tostring(column_ifexists("clientIP_s", ""))), rSock = coalesce(tostring(column_ifexists("socketIp_s", "")), tostring(column_ifexists("socketIP_s", ""))), rHost = coalesce(tostring(column_ifexists("hostName_s", "")), tostring(column_ifexists("host_s", ""))), rUrl = tostring(column_ifexists("requestUri_s", "")), rQuery = "", rMethod = tostring(column_ifexists("httpMethod_s", "")), rStatus = coalesce(tostring(column_ifexists("httpStatusCode_s", "")), tostring(column_ifexists("httpStatusCode_d", ""))), rBytes = coalesce(tostring(column_ifexists("responseBytes_s", "")), tostring(column_ifexists("responseBytes_d", ""))), rUA = tostring(column_ifexists("userAgent_s", "")), rSite = Resource
+    | where rIp in (OutIps) or rSock in (OutIps)
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    AzureDiagnostics
+    | where TimeGenerated between (_s .. _e)
+    | where Category =~ "ApplicationGatewayAccessLog"
+    | extend rSrc = "Application Gateway access log (AzureDiagnostics)", rIp = coalesce(tostring(column_ifexists("clientIP_s", "")), tostring(column_ifexists("clientIp_s", ""))), rSock = "", rHost = coalesce(tostring(column_ifexists("originalHost_s", "")), tostring(column_ifexists("host_s", ""))), rUrl = tostring(column_ifexists("requestUri_s", "")), rQuery = coalesce(tostring(extract(@"\?(.*)$", 1, tostring(column_ifexists("originalRequestUriWithArgs_s", "")))), tostring(column_ifexists("requestQuery_s", ""))), rMethod = tostring(column_ifexists("httpMethod_s", "")), rStatus = tostring(column_ifexists("httpStatus_d", "")), rBytes = tostring(column_ifexists("sentBytes_d", "")), rUA = tostring(column_ifexists("userAgent_s", "")), rSite = Resource
+    | where rIp in (OutIps) or rSock in (OutIps)
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    AGWAccessLogs
+    | where TimeGenerated between (_s .. _e)
+    | extend rSrc = "Application Gateway access log (AGWAccessLogs)", rIp = ClientIp, rSock = "", rHost = coalesce(OriginalHost, Host), rUrl = RequestUri, rQuery = coalesce(tostring(extract(@"\?(.*)$", 1, OriginalRequestUriWithArgs)), RequestQuery), rMethod = HttpMethod, rStatus = tostring(HttpStatus), rBytes = tostring(SentBytes), rUA = UserAgent, rSite = _ResourceId
+    | where rIp in (OutIps) or rSock in (OutIps)
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    AppServiceHTTPLogs
+    | where TimeGenerated between (_s .. _e)
+    | extend rSrc = "App Service HTTP log", rIp = CIp, rSock = "", rHost = CsHost, rUrl = CsUriStem, rQuery = CsUriQuery, rMethod = CsMethod, rStatus = tostring(ScStatus), rBytes = tostring(ScBytes), rUA = UserAgent, rSite = _ResourceId
+    | where rIp in (OutIps) or rSock in (OutIps)
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    W3CIISLog
+    | where TimeGenerated between (_s .. _e)
+    | extend rSrc = "IIS log", rIp = cIP, rSock = "", rHost = csHost, rUrl = csUriStem, rQuery = csUriQuery, rMethod = csMethod, rStatus = scStatus, rBytes = tostring(scBytes), rUA = csUserAgent, rSite = Computer
+    | where rIp in (OutIps) or rSock in (OutIps)
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    CommonSecurityLog
+    | where TimeGenerated between (_s .. _e)
+    | where isnotempty(RequestURL)
+    | where DeviceProduct has_any (WafProducts) or DeviceVendor has_any (WafProducts)
+    | extend rSrc = strcat("CEF: ", DeviceVendor, " ", DeviceProduct), rIp = SourceIP, rSock = "", rHost = DestinationHostName, rUrl = RequestURL, rQuery = "", rMethod = RequestMethod, rStatus = EventOutcome, rBytes = tostring(SentBytes), rUA = RequestClientApplication, rSite = Computer
+    | where rIp in (OutIps) or rSock in (OutIps)
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    )
+| where not(HasHosts) or tolower(rHost) in (ExposedHosts)
+| where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(iff(isnotempty(rSock), rSock, rIp)))
+| where not(IocFilter) or TimeGenerated < _s or _isIocIP(iff(isnotempty(rSock), rSock, rIp)) or (array_length(IocUA) > 0 and rUA has_any (IocUA))
+| extend UriPath = tostring(extract(@"^(?:https?://[^/?]+)?([^?]*)", 1, rUrl)), UriQuery = iff(isnotempty(rQuery), rQuery, tostring(extract(@"\?(.*)$", 1, rUrl)))
+| project TimeGenerated, LogSource = rSrc, ClientIp = rIp, SocketIp = rSock, SrcIp = iff(isnotempty(rSock), rSock, rIp), Host = tolower(rHost), UriPath, UriQuery, Method = toupper(rMethod), Status = toint(todouble(rStatus)), ResponseBytes = tolong(todouble(rBytes)), UserAgent = rUA, Site = rSite
+| where isnotempty(SrcIp) and not(coalesce(ipv4_is_private(SrcIp), false))
+| summarize ProbeReqs = count(), ProbedHosts = make_set(Host, 5), FirstProbe = min(TimeGenerated), LastProbe = max(TimeGenerated) by SrcIp;
+Net
+| join kind=inner Probers on SrcIp
+| where TimeGenerated between (FirstProbe .. LastProbe + 1d)
+| extend WorkerPort = RemotePort between (28000 .. 29999)
+| summarize Connections = count(), WorkerPortHits = countif(WorkerPort), Ports = make_set(RemotePort, 10), Processes = make_set(Process, 10), Cmds = make_set(Cmd, 6), ProbedHosts = take_any(ProbedHosts), FirstCallback = min(TimeGenerated), LastCallback = max(TimeGenerated) by Host, SrcIp, ProbeReqs
+| extend Suspect = (HasIPs and (tolower(SrcIp) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(SrcIp, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(SrcIp, SuspectV6), false))))) or (array_length(ReportedInfraIPs) > 0 and tolower(SrcIp) in (ReportedInfraIPs))
+| project Host, ["Callback IP"] = SrcIp, Connections, ["Worker Port Range Hits"] = WorkerPortHits, ["Prior Web Requests From IP"] = ProbeReqs, ["Matches Suspect Or Reported List"] = Suspect, ["Remote Ports"] = tostring(Ports), ["Processes"] = strcat_array(Processes, ", "), ["First Callback (UTC)"] = format_datetime(FirstCallback, "yyyy-MM-dd HH:mm:ss"), ["Last Callback (UTC)"] = format_datetime(LastCallback, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastCallback > ContainmentTime, "Yes", "No"), ["First 5 Web Hosts Probed"] = strcat_array(ProbedHosts, ", "), ["First 6 Command Lines"] = strcat_array(Cmds, " || ")
+| extend Severity = case(["Matches Suspect Or Reported List"] == true or ["Worker Port Range Hits"] > 0, "Critical", ["Connections"] >= 5, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Worker Port Range Hits"] desc, Connections desc
+| project-reorder Severity
+| extend ["Matches Suspect Or Reported List"] = iff(["Matches Suspect Or Reported List"] == true, "Yes", "No")
+| take 100

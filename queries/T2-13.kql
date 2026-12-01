@@ -1,0 +1,87 @@
+// HUNT: T2-13 Scheduled job persistence on Linux: cron, at and timer units
+// MITRE ATT&CK: T1053.003, T1053.002, T1053.006
+// PURPOSE: Files written in scheduled job folders, crontab replacements recorded in syslog and scheduler commands, per host, account and writing process, with whether a web worker or a download command was involved.
+// FINGERPRINT
+// TABLES: DeviceFileEvents, Syslog, DeviceProcessEvents, SecurityEvent, Event
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let WebWorkerProcesses = _lst(tolower("{WebWorkerProcesses:escapejson}"));
+let WebServiceAccounts = _lst("{WebServiceAccounts:escapejson}");
+let SchedulerPaths = _lst("{SchedulerPaths:escapejson}");
+let SchedulerRoutineWriters = _lst(tolower("{SchedulerRoutineWriters:escapejson}"));
+let F = materialize(union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Host:string, Source:string, Account:string, Writer:string, Parent:string, Target:string, Cmd:string)[]),
+    (
+    DeviceFileEvents
+    | where TimeGenerated between (_s .. _e)
+    | where ActionType in ("FileCreated", "FileModified", "FileRenamed")
+    | where FolderPath has_any (SchedulerPaths) or (FolderPath startswith "/etc" and FileName in~ ("crontab", "anacrontab")) or (FolderPath has "systemd" and FileName endswith ".timer")
+    | project TimeGenerated, Host = tostring(DeviceName), Source = "File written in a scheduled job folder", Account = tostring(InitiatingProcessAccountName), Writer = tolower(tostring(InitiatingProcessFileName)), Parent = tolower(tostring(InitiatingProcessParentFileName)), Target = iff(FolderPath endswith FileName, tostring(FolderPath), strcat(tostring(FolderPath), "/", tostring(FileName))), Cmd = substring(tostring(InitiatingProcessCommandLine), 0, 300)
+    ),
+    (
+    Syslog
+    | where TimeGenerated between (_s .. _e)
+    | where ProcessName in~ ("crontab", "cron", "crond")
+    | where SyslogMessage matches regex @"\) (REPLACE|RELOAD|DELETE) \("
+    | project TimeGenerated, Host = tostring(Computer), Source = "Crontab replaced or reloaded (syslog)", Account = tostring(extract(@"\(([^)]+)\) (?:REPLACE|RELOAD|DELETE) \(", 1, SyslogMessage)), Writer = tolower(tostring(ProcessName)), Parent = "", Target = tostring(extract(@"\) (?:REPLACE|RELOAD|DELETE) \(([^)]+)\)", 1, SyslogMessage)), Cmd = substring(tostring(SyslogMessage), 0, 300)
+    ));
+let P = union isfuzzy=true
+    (datatable(TimeGenerated:datetime, pSrc:string, pHost:string, pUser:string, pParent:string, pGrand:string, pParentCmd:string, pImage:string, pPath:string, pCmd:string, pHash:string)[]),
+    (
+    DeviceProcessEvents
+    | where TimeGenerated between (_s .. _e)
+    | where ProcessCommandLine has_any ("crontab", "at", "batch") or ProcessCommandLine has_any ("/etc/cron", "/var/spool/cron", "crontab") or ProcessCommandLine has_any ("systemctl", "timer") or FolderPath has_any ("crontab", "at", "batch") or FolderPath has_any ("/etc/cron", "/var/spool/cron", "crontab") or FolderPath has_any ("systemctl", "timer") or FileName has_any ("crontab", "at", "batch") or FileName has_any ("/etc/cron", "/var/spool/cron", "crontab") or FileName has_any ("systemctl", "timer") or InitiatingProcessFileName has_any ("crontab", "at", "batch") or InitiatingProcessFileName has_any ("/etc/cron", "/var/spool/cron", "crontab") or InitiatingProcessFileName has_any ("systemctl", "timer") or InitiatingProcessParentFileName has_any ("crontab", "at", "batch") or InitiatingProcessParentFileName has_any ("/etc/cron", "/var/spool/cron", "crontab") or InitiatingProcessParentFileName has_any ("systemctl", "timer")
+    | extend pSrc = "Defender for Endpoint", pHost = DeviceName, pUser = strcat(AccountDomain, @"\", AccountName), pParent = tolower(InitiatingProcessFileName), pGrand = tolower(InitiatingProcessParentFileName), pParentCmd = InitiatingProcessCommandLine, pImage = tolower(FileName), pPath = FolderPath, pCmd = ProcessCommandLine, pHash = SHA256
+    | where pImage in ("crontab", "at", "batch") or (pImage == "systemctl" and pCmd has "timer") or pCmd has_any ("/etc/cron", "/var/spool/cron", "crontab")
+    | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+    ),
+    (
+    SecurityEvent
+    | where TimeGenerated between (_s .. _e)
+    | where EventID == 4688
+    | where CommandLine has_any ("crontab", "at", "batch") or CommandLine has_any ("/etc/cron", "/var/spool/cron", "crontab") or CommandLine has_any ("systemctl", "timer") or NewProcessName has_any ("crontab", "at", "batch") or NewProcessName has_any ("/etc/cron", "/var/spool/cron", "crontab") or NewProcessName has_any ("systemctl", "timer") or ParentProcessName has_any ("crontab", "at", "batch") or ParentProcessName has_any ("/etc/cron", "/var/spool/cron", "crontab") or ParentProcessName has_any ("systemctl", "timer")
+    | extend pSrc = "Security event 4688", pHost = Computer, pUser = Account, pParent = tolower(tostring(extract(@"([^\\/]+)$", 1, ParentProcessName))), pGrand = "", pParentCmd = "", pImage = tolower(tostring(extract(@"([^\\/]+)$", 1, NewProcessName))), pPath = NewProcessName, pCmd = CommandLine, pHash = ""
+    | where pImage in ("crontab", "at", "batch") or (pImage == "systemctl" and pCmd has "timer") or pCmd has_any ("/etc/cron", "/var/spool/cron", "crontab")
+    | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+    ),
+    (
+    Event
+    | where TimeGenerated between (_s .. _e)
+    | where Source == "Microsoft-Windows-Sysmon" and EventID == 1
+    | where EventData has_any ("crontab", "at", "batch") or EventData has_any ("/etc/cron", "/var/spool/cron", "crontab") or EventData has_any ("systemctl", "timer")
+    | extend pSrc = "Sysmon event 1", pHost = Computer, pUser = tostring(extract(@"<Data Name=""User"">([^<]*)</Data>", 1, EventData)), pPath = tostring(extract(@"<Data Name=""Image"">([^<]*)</Data>", 1, EventData)), pCmd = tostring(extract(@"<Data Name=""CommandLine"">([^<]*)</Data>", 1, EventData)), pParentPath = tostring(extract(@"<Data Name=""ParentImage"">([^<]*)</Data>", 1, EventData)), pParentCmd = tostring(extract(@"<Data Name=""ParentCommandLine"">([^<]*)</Data>", 1, EventData)), pHash = tostring(extract(@"SHA256=([0-9A-Fa-f]+)", 1, EventData))
+    | extend pParent = tolower(tostring(extract(@"([^\\/]+)$", 1, pParentPath))), pGrand = "", pImage = tolower(tostring(extract(@"([^\\/]+)$", 1, pPath)))
+    | where pImage in ("crontab", "at", "batch") or (pImage == "systemctl" and pCmd has "timer") or pCmd has_any ("/etc/cron", "/var/spool/cron", "crontab")
+    | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+    ),
+    (
+    Syslog
+    | where TimeGenerated between (_s .. _e)
+    | where SyslogMessage has "type=SYSCALL" and SyslogMessage has_any ("syscall=59", "SYSCALL=execve")
+    | where SyslogMessage has_any ("crontab", "at", "batch") or SyslogMessage has_any ("/etc/cron", "/var/spool/cron", "crontab") or SyslogMessage has_any ("systemctl", "timer")
+    | extend pSrc = "Linux audit SYSCALL execve", pHost = Computer, pUser = coalesce(tostring(extract(@" UID=""([^""]+)""", 1, SyslogMessage)), tostring(extract(@" uid=(\d+)", 1, SyslogMessage))), pParent = "", pGrand = "", pParentCmd = strcat("ppid=", tostring(extract(@" ppid=(\d+)", 1, SyslogMessage))), pImage = tolower(tostring(extract(@" comm=""([^""]+)""", 1, SyslogMessage))), pPath = tostring(extract(@" exe=""([^""]+)""", 1, SyslogMessage)), pCmd = "", pHash = ""
+    | where pImage in ("crontab", "at", "batch") or (pImage == "systemctl" and pCmd has "timer") or pCmd has_any ("/etc/cron", "/var/spool/cron", "crontab")
+    | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+    ),
+    (
+    Syslog
+    | where TimeGenerated between (_s .. _e)
+    | where SyslogMessage has "type=EXECVE"
+    | where SyslogMessage has_any ("crontab", "at", "batch") or SyslogMessage has_any ("/etc/cron", "/var/spool/cron", "crontab") or SyslogMessage has_any ("systemctl", "timer")
+    | extend pSrc = "Linux audit EXECVE", pHost = Computer, pUser = "", pParent = "", pGrand = "", pParentCmd = "", pPath = tostring(extract(@" a0=""?([^"" ]+)", 1, SyslogMessage)), pCmd = tostring(extract(@"(a0=.*)$", 1, SyslogMessage)), pHash = ""
+    | extend pImage = tolower(tostring(extract(@"([^/]+)$", 1, pPath)))
+    | where pImage in ("crontab", "at", "batch") or (pImage == "systemctl" and pCmd has "timer") or pCmd has_any ("/etc/cron", "/var/spool/cron", "crontab")
+    | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+    )
+| project TimeGenerated, LogSource = tostring(pSrc), Host = tostring(pHost), Account = tostring(pUser), Parent = tostring(pParent), GrandParent = tostring(pGrand), ParentCmd = tostring(pParentCmd), Image = tostring(pImage), ImagePath = tostring(pPath), Cmd = tostring(pCmd), Sha256 = tostring(pHash)
+| project TimeGenerated, Host, Source = "Scheduler command run", Account, Writer = Image, Parent, Target = "", Cmd = substring(Cmd, 0, 300);
+union F, P
+| extend ByWeb = Writer in (WebWorkerProcesses) or Parent in (WebWorkerProcesses) or Account has_any (WebServiceAccounts), Fetch = Cmd has_any ("curl", "wget", "base64", "/dev/tcp", "python", "python3", "perl"), Routine = Writer in (SchedulerRoutineWriters) or Parent in (SchedulerRoutineWriters)
+| summarize Events = count(), Targets = make_set_if(Target, isnotempty(Target), 10), Cmds = make_set_if(Cmd, isnotempty(Cmd), 5), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Host, Source, Account, Writer, Parent, ByWeb, Fetch, Routine
+| project Host, Source, Account, ["Writing Process"] = Writer, ["Parent Process"] = Parent, ["Web Worker Or Web Service Account"] = iff(ByWeb, "Yes", "No"), ["Download Or Decode In Command"] = iff(Fetch, "Yes", "No"), ["Routine Writer"] = iff(Routine, "Yes", "No"), Events, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 10 Files Or Crontabs"] = strcat_array(Targets, ", "), ["First 5 Commands, 300 chars each"] = strcat_array(Cmds, " | ")
+| extend Severity = case(["Web Worker Or Web Service Account"] == "Yes", "High", ["Routine Writer"] == "Yes", "Low", ["Download Or Decode In Command"] == "Yes", "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, Events desc
+| project-reorder Severity
+| take 200

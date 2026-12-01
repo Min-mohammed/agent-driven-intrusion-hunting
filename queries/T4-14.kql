@@ -1,0 +1,46 @@
+// HUNT: T4-14 Created identities with probe or throwaway names
+// MITRE ATT&CK: T1136, T1136.003, T1036
+// PURPOSE: Users, guests, applications and service principals created in range whose name contains a published probe marker or a test-style word followed by digits.
+// FINGERPRINT
+// TABLES: AuditLogs, SecurityEvent
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let ProbeNameMarkers = _lst("{ProbeNameMarkers:escapejson}");
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Source:string, Operation:string, Actor:string, Name:string)[]),
+    (
+    AuditLogs
+    | where TimeGenerated between (_s .. _e)
+    | where OperationName in ("Add user", "Invite external user", "Add application", "Add service principal")
+    | where Result =~ "success"
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(tostring(InitiatedBy.user.ipAddress)))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(tostring(InitiatedBy.user.ipAddress)) or (array_length(IocIds) > 0 and (tostring(InitiatedBy) has_any (IocIds) or tostring(TargetResources) has_any (IocIds)))
+    | project TimeGenerated, Source = "Entra audit", Operation = tostring(OperationName), Actor = tostring(coalesce(InitiatedBy.user.userPrincipalName, InitiatedBy.app.displayName)), Name = tostring(coalesce(TargetResources[0].userPrincipalName, TargetResources[0].displayName))
+    ),
+    (
+    SecurityEvent
+    | where TimeGenerated between (_s .. _e)
+    | where EventID == 4720
+    | project TimeGenerated, Source = "Windows security event", Operation = "Account created (4720)", Actor = strcat(SubjectDomainName, @"\", SubjectUserName), Name = tostring(TargetUserName)
+    )
+| extend Match = case(Name has_any (ProbeNameMarkers), "Published probe or throwaway marker", Name matches regex @"(?i)(probe|pentest|recon|redteam|exfil|scan|poc|test)[-_.]?\d\d\d+", "Test-style word followed by digits", "")
+| where isnotempty(Match)
+| project ["Created (UTC)"] = format_datetime(TimeGenerated, "yyyy-MM-dd HH:mm:ss"), Source, Operation, Name, Match, ["Created By"] = Actor, ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", TimeGenerated > ContainmentTime, "Yes", "No")
+| extend Severity = iff(Match startswith "Published", "High", "Medium")
+| sort by ["Created (UTC)"] asc
+| project-reorder Severity
+| take 100

@@ -1,0 +1,24 @@
+// HUNT: T3-12 Directory replication requests by non-machine accounts (DCSync indicator)
+// MITRE ATT&CK: T1003.006
+// PURPOSE: Event 4662 with directory replication control access rights requested by an account that is not a computer account.
+// FINGERPRINT
+// TABLES: SecurityEvent
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Computer:string, Account:string, LogonId:string, Rights:string)[]),
+    (
+    SecurityEvent
+    | where TimeGenerated between (_s .. _e)
+    | where EventID == 4662
+    | where Properties has_any ("1131f6aa-9c07-11d1-f79f-00c04fc2dcd2", "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2", "89e95b76-444d-4c62-991a-0facbeda640c")
+    | where SubjectUserName !endswith "$"
+    | project TimeGenerated, Computer = tostring(Computer), Account = strcat(SubjectDomainName, @"\", SubjectUserName), LogonId = tostring(SubjectLogonId), Rights = strcat(iff(Properties has "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2", "Get-Changes ", ""), iff(Properties has "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2", "Get-Changes-All ", ""), iff(Properties has "89e95b76-444d-4c62-991a-0facbeda640c", "Get-Changes-In-Filtered-Set", ""))
+    )
+| summarize Events = count(), Rights = make_set(Rights, 5), LogonIds = make_set(LogonId, 10), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Account, Computer
+| project Account, ["Domain Controller"] = Computer, Events, ["Replication Rights"] = strcat_array(Rights, " | "), ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 10 Logon IDs"] = strcat_array(LogonIds, ", ")
+| extend Severity = "High"
+| sort by ["First Seen (UTC)"] asc
+| project-reorder Severity
+| take 100

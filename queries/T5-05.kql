@@ -1,0 +1,43 @@
+// HUNT: T5-05 Deployment validation and what-if sweeps
+// MITRE ATT&CK: T1580, T1526
+// PURPOSE: Callers that ran deployment validation or what-if against several resource groups or scopes within five minutes.
+// FINGERPRINT
+// TABLES: AzureActivity
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let ValidateSweepMinTypes = coalesce(toint("{ValidateSweepMinTypes}"), 5);
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Caller:string, CallerIp:string, AppId:string, TokenId:string, Operation:string, Status:string, SubStatus:string, ResourceId:string, ResourceGroup:string, CorrelationId:string)[]),
+    (
+    AzureActivity
+    | where TimeGenerated between (_s .. _e)
+    | where OperationNameValue has "Microsoft.Resources/deployments" and OperationNameValue has_any ("validate", "whatIf")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(CallerIpAddress))
+    | where array_length(ExIds) == 0 or not(tolower(Caller) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(CallerIpAddress) or (array_length(IocIds) > 0 and (tolower(Caller) in (IocIds) or Claims has_any (IocIds)))
+    | extend C = parse_json(Claims)
+    | extend AppId = tostring(C.appid), TokenId = tostring(C.uti), CallerObjectId = tostring(C["http://schemas.microsoft.com/identity/claims/objectidentifier"])
+    | project TimeGenerated, Caller = tostring(Caller), CallerIp = tostring(CallerIpAddress), AppId, TokenId, Operation = tostring(OperationNameValue), Status = tostring(ActivityStatusValue), SubStatus = tostring(ActivitySubstatusValue), ResourceId = tolower(tostring(_ResourceId)), ResourceGroup = tolower(tostring(ResourceGroup)), CorrelationId = tostring(CorrelationId)
+    )
+| summarize Operations = dcount(CorrelationId), Scopes = dcount(iff(isempty(ResourceGroup), tostring(extract(@"^/subscriptions/([^/]+)", 1, ResourceId)), ResourceGroup)), Failed = dcountif(CorrelationId, Status in~ ("Failure", "Failed")), ScopeSet = make_set(ResourceGroup, 25) by Caller, AppId, CallerIp, Window = bin(TimeGenerated, 5m)
+| where Scopes >= ValidateSweepMinTypes
+| summarize Windows = count(), PeakScopes = max(Scopes), Operations = sum(Operations), Failed = sum(Failed), ScopeSet = make_set(ScopeSet, 30), FirstSeen = min(Window), LastSeen = max(Window) by Caller, AppId, CallerIp
+| project Caller, ["App ID"] = AppId, ["Caller IP"] = CallerIp, ["Five-Minute Windows"] = Windows, ["Peak Scopes In Five Minutes"] = PeakScopes, Operations, Failed, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 30 Resource Groups"] = tostring(ScopeSet)
+| extend Severity = iff(Failed > 0, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Peak Scopes In Five Minutes"] desc
+| project-reorder Severity
+| take 100

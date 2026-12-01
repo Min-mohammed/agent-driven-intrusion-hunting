@@ -1,0 +1,51 @@
+// HUNT: T4-21 User sign-ins that carry identity protection detections, by source address
+// MITRE ATT&CK: T1078.004, T1110.003
+// PURPOSE: Source addresses whose user sign-ins carry one of the listed risk detection types, with the accounts, successes and applications.
+// FINGERPRINT
+// TABLES: SigninLogs, AADNonInteractiveUserSignInLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let RiskDetectionTypes = _lst("{RiskDetectionTypes:escapejson}");
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, IP:string, User:string, App:string, Result:string, Risk:string, Level:string, Kind:string)[]),
+    (
+    SigninLogs
+    | where TimeGenerated between (_s .. _e)
+    | where RiskEventTypes_V2 has_any (RiskDetectionTypes)
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(UserPrincipalName) in (ExIds) or tolower(UserId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IPAddress) or (array_length(IocIds) > 0 and (tolower(UserPrincipalName) in (IocIds) or tolower(UserId) in (IocIds)))
+    | project TimeGenerated, IP = tostring(IPAddress), User = tolower(tostring(UserPrincipalName)), App = tostring(AppDisplayName), Result = tostring(ResultType), Risk = tostring(RiskEventTypes_V2), Level = tostring(RiskLevelDuringSignIn), Kind = "Interactive"
+    ),
+    (
+    AADNonInteractiveUserSignInLogs
+    | where TimeGenerated between (_s .. _e)
+    | where RiskEventTypes_V2 has_any (RiskDetectionTypes)
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(UserPrincipalName) in (ExIds) or tolower(UserId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IPAddress) or (array_length(IocIds) > 0 and (tolower(UserPrincipalName) in (IocIds) or tolower(UserId) in (IocIds)))
+    | project TimeGenerated, IP = tostring(IPAddress), User = tolower(tostring(UserPrincipalName)), App = tostring(AppDisplayName), Result = tostring(ResultType), Risk = tostring(RiskEventTypes_V2), Level = tostring(RiskLevelDuringSignIn), Kind = "Non-interactive"
+    )
+| mv-expand Detection = extract_all(@"([A-Za-z0-9]+)", Risk) to typeof(string)
+| where Detection in~ (RiskDetectionTypes)
+| summarize SignIns = count(), Succeeded = countif(Result == "0"), Users = dcount(User), UserSet = make_set(User, 15), Apps = make_set(App, 10), Levels = make_set(Level, 4), Kinds = make_set(Kind, 2), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by IP, Detection
+| project ["Source IP"] = IP, Detection, ["Sign-ins"] = SignIns, Succeeded, Accounts = Users, ["Risk Levels"] = strcat_array(Levels, ", "), ["Sign-in Kinds"] = strcat_array(Kinds, ", "), ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 15 Accounts"] = strcat_array(UserSet, ", "), ["First 10 Applications"] = strcat_array(Apps, ", ")
+| extend Severity = iff(Succeeded > 0, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, Succeeded desc, ["Sign-ins"] desc
+| project-reorder Severity
+| take 200

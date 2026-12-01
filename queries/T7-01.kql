@@ -1,0 +1,68 @@
+// HUNT: T7-01 Persistence inventory
+// MITRE ATT&CK: T1098.001, T1136, T1053.005, T1543.003, T1114.003, T1546
+// PURPOSE: Everything created in range that can grant access later: credentials, applications, federated credentials, role assignments, users, inbox rules, VM extensions, automation, Logic Apps, SAS issued through Azure Resource Manager, scheduled tasks, services and accounts.
+// FINGERPRINT
+// TABLES: AuditLogs, OfficeActivity, AzureActivity, SecurityEvent, Event, DeviceEvents
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectAppIds = _arr(_i.app);
+let SuspectAccounts = _arr(_i.acct);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let HasIPs = array_length(SuspectIPs) > 0;
+let HasAppIds = array_length(SuspectAppIds) > 0;
+let HasAccounts = array_length(SuspectAccounts) > 0;
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Plane:string, Category:string, Actor:string, ActorIp:string, Target:string, Detail:string)[]),
+    (
+    AuditLogs
+    | where TimeGenerated between (_s .. _e)
+    | where OperationName has_any ("Add service principal credentials", "Certificates and secrets management", "Add service principal", "Add application", "Add member to role", "Add eligible member to role", "Add app role assignment", "Add delegated permission grant", "Consent to application", "Add owner to", "Add user", "Invite external user") or (OperationName has "Update application" and tostring(TargetResources) has "FederatedIdentityCredentials")
+    | where Result =~ "success"
+    | extend Actor = tostring(coalesce(InitiatedBy.user.userPrincipalName, InitiatedBy.app.displayName)), ActorId = tolower(tostring(coalesce(InitiatedBy.user.id, InitiatedBy.app.servicePrincipalId))), ActorIp = tostring(InitiatedBy.user.ipAddress)
+    | project TimeGenerated, Plane = "Entra ID", Category = case(OperationName has "credentials" or OperationName has "Certificates and secrets", "New or changed application credential", tostring(TargetResources) has "FederatedIdentityCredentials" and OperationName has "Update application", "Federated credential", OperationName has "member to role", "Directory role assignment", OperationName has "app role assignment", "App role assignment", OperationName has "permission grant" or OperationName has "Consent", "Consent or permission grant", OperationName has "owner", "Owner added", OperationName has "Invite", "Guest invited", OperationName has "Add user", "New user", "New application or service principal"), Actor, ActorIp, Target = tostring(coalesce(TargetResources[0].userPrincipalName, TargetResources[0].displayName)), Detail = tostring(OperationName)
+    ),
+    (
+    OfficeActivity
+    | where TimeGenerated between (_s .. _e)
+    | where Operation in ("New-InboxRule", "Set-InboxRule", "UpdateInboxRules", "Set-Mailbox", "Add-MailboxPermission", "New-TransportRule")
+    | where Operation != "Set-Mailbox" or Parameters has_any ("ForwardingSmtpAddress", "ForwardingAddress", "DeliverToMailboxAndForward")
+    | project TimeGenerated, Plane = "Exchange Online", Category = case(Operation in ("New-InboxRule", "Set-InboxRule", "UpdateInboxRules"), "Inbox rule", Operation == "Set-Mailbox", "Mailbox forwarding", Operation == "Add-MailboxPermission", "Mailbox permission", "Transport rule"), Actor = tostring(UserId), ActorIp = tostring(coalesce(ClientIP, Client_IPAddress)), Target = tostring(coalesce(MailboxOwnerUPN, OfficeObjectId)), Detail = substring(tostring(Parameters), 0, 500)
+    ),
+    (
+    AzureActivity
+    | where TimeGenerated between (_s .. _e)
+    | where OperationNameValue has_any ("virtualMachines/extensions/write", "runbooks/write", "automationAccounts/webhooks/write", "automationAccounts/jobs/write", "Microsoft.Logic/workflows/write", "deploymentScripts/write", "listAccountSas/action", "listServiceSas/action", "federatedIdentityCredentials/write", "sshPublicKeys/write", "roleAssignments/write", "Microsoft.Web/sites/functions/write", "generateUserDelegationKey/action")
+    | where ActivityStatusValue in~ ("Success", "Succeeded")
+    | project TimeGenerated, Plane = "Azure", Category = case(OperationNameValue has "extensions", "VM extension", OperationNameValue has_any ("runbooks", "webhooks", "jobs"), "Automation runbook, webhook or job", OperationNameValue has "Microsoft.Logic", "Logic App workflow", OperationNameValue has "deploymentScripts", "Deployment script", OperationNameValue has_any ("listAccountSas", "listServiceSas", "generateUserDelegationKey"), "Storage SAS or delegation key issued through ARM", OperationNameValue has "federatedIdentityCredentials", "Federated credential on managed identity", OperationNameValue has "sshPublicKeys", "SSH public key", OperationNameValue has "roleAssignments", "Azure role assignment", "Function change"), Actor = tostring(Caller), ActorIp = tostring(CallerIpAddress), Target = tostring(_ResourceId), Detail = tostring(OperationNameValue)
+    ),
+    (
+    SecurityEvent
+    | where TimeGenerated between (_s .. _e)
+    | where EventID in (4720, 4698, 4697)
+    | project TimeGenerated, Plane = "Windows host or domain", Category = case(EventID == 4720, "New account", EventID == 4698, "Scheduled task created", "Service installed"), Actor = strcat(SubjectDomainName, @"\", SubjectUserName), ActorIp = "", Target = tostring(Computer), Detail = case(EventID == 4720, tostring(TargetUserName), EventID == 4698, tostring(extract(@"<Data Name=""TaskName"">([^<]*)</Data>", 1, EventData)), strcat(ServiceName, " ", ServiceFileName))
+    ),
+    (
+    Event
+    | where TimeGenerated between (_s .. _e)
+    | where EventLog == "System" and EventID == 7045
+    | project TimeGenerated, Plane = "Windows host or domain", Category = "Service installed", Actor = tostring(UserName), ActorIp = "", Target = tostring(Computer), Detail = substring(tostring(RenderedDescription), 0, 400)
+    ),
+    (
+    DeviceEvents
+    | where TimeGenerated between (_s .. _e)
+    | where ActionType in ("ScheduledTaskCreated", "ServiceInstalled", "UserAccountCreated")
+    | project TimeGenerated, Plane = "Windows host or domain", Category = case(ActionType == "ScheduledTaskCreated", "Scheduled task created", ActionType == "ServiceInstalled", "Service installed", "New account"), Actor = tostring(InitiatingProcessAccountName), ActorIp = "", Target = tostring(DeviceName), Detail = substring(tostring(AdditionalFields), 0, 400)
+    )
+| extend Suspect = (HasIPs and (tolower(ActorIp) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ActorIp, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ActorIp, SuspectV6), false))))) or (HasAccounts and tolower(Actor) in (SuspectAccounts)) or (HasAppIds and tolower(Actor) in (SuspectAppIds))
+| summarize Events = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Details = make_set(Detail, 5), Suspect = max(toint(Suspect)) by Plane, Category, Actor, ActorIp, Target
+| project Plane, Category, Target, ["Created By"] = Actor, ["Actor IP"] = ActorIp, Events, ["Matches Suspect List"] = Suspect == 1, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 5 Details"] = strcat_array(Details, " || ")
+| extend Severity = iff(["Matches Suspect List"] == true, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Matches Suspect List"] desc, Plane asc, ["First Seen (UTC)"] asc
+| project-reorder Severity
+| extend ["Matches Suspect List"] = iff(["Matches Suspect List"] == true, "Yes", "No")
+| take 500

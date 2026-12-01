@@ -1,0 +1,75 @@
+// HUNT: T3-13 NTDS and SAM access
+// MITRE ATT&CK: T1003.002, T1003.003
+// PURPOSE: Command lines that copy the directory database or registry hives, and object access events on ntds.dit.
+// FINGERPRINT
+// TABLES: DeviceProcessEvents, SecurityEvent, Event, Syslog
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Host:string, Evidence:string, Account:string, Process:string, Detail:string)[]),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, pSrc:string, pHost:string, pUser:string, pParent:string, pGrand:string, pParentCmd:string, pImage:string, pPath:string, pCmd:string, pHash:string)[]),
+        (
+        DeviceProcessEvents
+        | where TimeGenerated between (_s .. _e)
+        | where ProcessCommandLine has_any ("ntds", "ntdsutil", "diskshadow", "secretsdump", "shadowcopy") or ProcessCommandLine has_any ("sam", "security", "system") or ProcessCommandLine has_any ("ntds", "sam") or ProcessCommandLine has_any ("vssadmin", "create", "reg", "save", "esentutl") or FolderPath has_any ("ntds", "ntdsutil", "diskshadow", "secretsdump", "shadowcopy") or FolderPath has_any ("sam", "security", "system") or FolderPath has_any ("ntds", "sam") or FolderPath has_any ("vssadmin", "create", "reg", "save", "esentutl") or FileName has_any ("ntds", "ntdsutil", "diskshadow", "secretsdump", "shadowcopy") or FileName has_any ("sam", "security", "system") or FileName has_any ("ntds", "sam") or FileName has_any ("vssadmin", "create", "reg", "save", "esentutl") or InitiatingProcessFileName has_any ("ntds", "ntdsutil", "diskshadow", "secretsdump", "shadowcopy") or InitiatingProcessFileName has_any ("sam", "security", "system") or InitiatingProcessFileName has_any ("ntds", "sam") or InitiatingProcessFileName has_any ("vssadmin", "create", "reg", "save", "esentutl") or InitiatingProcessParentFileName has_any ("ntds", "ntdsutil", "diskshadow", "secretsdump", "shadowcopy") or InitiatingProcessParentFileName has_any ("sam", "security", "system") or InitiatingProcessParentFileName has_any ("ntds", "sam") or InitiatingProcessParentFileName has_any ("vssadmin", "create", "reg", "save", "esentutl")
+        | extend pSrc = "Defender for Endpoint", pHost = DeviceName, pUser = strcat(AccountDomain, @"\", AccountName), pParent = tolower(InitiatingProcessFileName), pGrand = tolower(InitiatingProcessParentFileName), pParentCmd = InitiatingProcessCommandLine, pImage = tolower(FileName), pPath = FolderPath, pCmd = ProcessCommandLine, pHash = SHA256
+        | where pCmd has_any ("ntds", "ntdsutil", "diskshadow", "secretsdump", "shadowcopy") or (pCmd has "vssadmin" and pCmd has "create") or (pCmd has "reg" and pCmd has "save" and pCmd has_any ("sam", "security", "system")) or (pCmd has "esentutl" and pCmd has_any ("ntds", "sam"))
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        SecurityEvent
+        | where TimeGenerated between (_s .. _e)
+        | where EventID == 4688
+        | where CommandLine has_any ("ntds", "ntdsutil", "diskshadow", "secretsdump", "shadowcopy") or CommandLine has_any ("sam", "security", "system") or CommandLine has_any ("ntds", "sam") or CommandLine has_any ("vssadmin", "create", "reg", "save", "esentutl") or NewProcessName has_any ("ntds", "ntdsutil", "diskshadow", "secretsdump", "shadowcopy") or NewProcessName has_any ("sam", "security", "system") or NewProcessName has_any ("ntds", "sam") or NewProcessName has_any ("vssadmin", "create", "reg", "save", "esentutl") or ParentProcessName has_any ("ntds", "ntdsutil", "diskshadow", "secretsdump", "shadowcopy") or ParentProcessName has_any ("sam", "security", "system") or ParentProcessName has_any ("ntds", "sam") or ParentProcessName has_any ("vssadmin", "create", "reg", "save", "esentutl")
+        | extend pSrc = "Security event 4688", pHost = Computer, pUser = Account, pParent = tolower(tostring(extract(@"([^\\/]+)$", 1, ParentProcessName))), pGrand = "", pParentCmd = "", pImage = tolower(tostring(extract(@"([^\\/]+)$", 1, NewProcessName))), pPath = NewProcessName, pCmd = CommandLine, pHash = ""
+        | where pCmd has_any ("ntds", "ntdsutil", "diskshadow", "secretsdump", "shadowcopy") or (pCmd has "vssadmin" and pCmd has "create") or (pCmd has "reg" and pCmd has "save" and pCmd has_any ("sam", "security", "system")) or (pCmd has "esentutl" and pCmd has_any ("ntds", "sam"))
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        Event
+        | where TimeGenerated between (_s .. _e)
+        | where Source == "Microsoft-Windows-Sysmon" and EventID == 1
+        | where EventData has_any ("ntds", "ntdsutil", "diskshadow", "secretsdump", "shadowcopy") or EventData has_any ("sam", "security", "system") or EventData has_any ("ntds", "sam") or EventData has_any ("vssadmin", "create", "reg", "save", "esentutl")
+        | extend pSrc = "Sysmon event 1", pHost = Computer, pUser = tostring(extract(@"<Data Name=""User"">([^<]*)</Data>", 1, EventData)), pPath = tostring(extract(@"<Data Name=""Image"">([^<]*)</Data>", 1, EventData)), pCmd = tostring(extract(@"<Data Name=""CommandLine"">([^<]*)</Data>", 1, EventData)), pParentPath = tostring(extract(@"<Data Name=""ParentImage"">([^<]*)</Data>", 1, EventData)), pParentCmd = tostring(extract(@"<Data Name=""ParentCommandLine"">([^<]*)</Data>", 1, EventData)), pHash = tostring(extract(@"SHA256=([0-9A-Fa-f]+)", 1, EventData))
+        | extend pParent = tolower(tostring(extract(@"([^\\/]+)$", 1, pParentPath))), pGrand = "", pImage = tolower(tostring(extract(@"([^\\/]+)$", 1, pPath)))
+        | where pCmd has_any ("ntds", "ntdsutil", "diskshadow", "secretsdump", "shadowcopy") or (pCmd has "vssadmin" and pCmd has "create") or (pCmd has "reg" and pCmd has "save" and pCmd has_any ("sam", "security", "system")) or (pCmd has "esentutl" and pCmd has_any ("ntds", "sam"))
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        Syslog
+        | where TimeGenerated between (_s .. _e)
+        | where SyslogMessage has "type=SYSCALL" and SyslogMessage has_any ("syscall=59", "SYSCALL=execve")
+        | where SyslogMessage has_any ("ntds", "ntdsutil", "diskshadow", "secretsdump", "shadowcopy") or SyslogMessage has_any ("sam", "security", "system") or SyslogMessage has_any ("ntds", "sam") or SyslogMessage has_any ("vssadmin", "create", "reg", "save", "esentutl")
+        | extend pSrc = "Linux audit SYSCALL execve", pHost = Computer, pUser = coalesce(tostring(extract(@" UID=""([^""]+)""", 1, SyslogMessage)), tostring(extract(@" uid=(\d+)", 1, SyslogMessage))), pParent = "", pGrand = "", pParentCmd = strcat("ppid=", tostring(extract(@" ppid=(\d+)", 1, SyslogMessage))), pImage = tolower(tostring(extract(@" comm=""([^""]+)""", 1, SyslogMessage))), pPath = tostring(extract(@" exe=""([^""]+)""", 1, SyslogMessage)), pCmd = "", pHash = ""
+        | where pCmd has_any ("ntds", "ntdsutil", "diskshadow", "secretsdump", "shadowcopy") or (pCmd has "vssadmin" and pCmd has "create") or (pCmd has "reg" and pCmd has "save" and pCmd has_any ("sam", "security", "system")) or (pCmd has "esentutl" and pCmd has_any ("ntds", "sam"))
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        Syslog
+        | where TimeGenerated between (_s .. _e)
+        | where SyslogMessage has "type=EXECVE"
+        | where SyslogMessage has_any ("ntds", "ntdsutil", "diskshadow", "secretsdump", "shadowcopy") or SyslogMessage has_any ("sam", "security", "system") or SyslogMessage has_any ("ntds", "sam") or SyslogMessage has_any ("vssadmin", "create", "reg", "save", "esentutl")
+        | extend pSrc = "Linux audit EXECVE", pHost = Computer, pUser = "", pParent = "", pGrand = "", pParentCmd = "", pPath = tostring(extract(@" a0=""?([^"" ]+)", 1, SyslogMessage)), pCmd = tostring(extract(@"(a0=.*)$", 1, SyslogMessage)), pHash = ""
+        | extend pImage = tolower(tostring(extract(@"([^/]+)$", 1, pPath)))
+        | where pCmd has_any ("ntds", "ntdsutil", "diskshadow", "secretsdump", "shadowcopy") or (pCmd has "vssadmin" and pCmd has "create") or (pCmd has "reg" and pCmd has "save" and pCmd has_any ("sam", "security", "system")) or (pCmd has "esentutl" and pCmd has_any ("ntds", "sam"))
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        )
+    | project TimeGenerated, LogSource = tostring(pSrc), Host = tostring(pHost), Account = tostring(pUser), Parent = tostring(pParent), GrandParent = tostring(pGrand), ParentCmd = tostring(pParentCmd), Image = tostring(pImage), ImagePath = tostring(pPath), Cmd = tostring(pCmd), Sha256 = tostring(pHash)
+    | project TimeGenerated, Host, Evidence = strcat("Command line (", LogSource, ")"), Account, Process = Image, Detail = substring(Cmd, 0, 500)
+    ),
+    (
+    SecurityEvent
+    | where TimeGenerated between (_s .. _e)
+    | where EventID in (4663, 4656)
+    | where ObjectName has "ntds.dit"
+    | project TimeGenerated, Host = tostring(Computer), Evidence = strcat("Object access event ", tostring(EventID)), Account = tostring(Account), Process = tostring(ProcessName), Detail = tostring(ObjectName)
+    )
+| summarize Events = count(), Details = make_set(Detail, 10), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Host, Evidence, Account, Process
+| project Host, Evidence, Account, Process, Events, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 10 Details"] = strcat_array(Details, " || ")
+| extend Severity = "High"
+| sort by ["First Seen (UTC)"] asc
+| project-reorder Severity
+| take 100

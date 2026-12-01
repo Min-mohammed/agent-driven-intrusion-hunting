@@ -1,0 +1,66 @@
+// HUNT: T4-01 Workload identity sign-ins from suspect or never-seen addresses
+// MITRE ATT&CK: T1078.004, T1550.001
+// PURPOSE: Successful service principal and managed identity sign-ins from suspect or reported addresses, by suspect applications, or from an address the application did not use in the baseline window, plus every sign-in, failed or successful, by the third-party applications under review.
+// MIXED
+// TABLES: AADServicePrincipalSignInLogs, AADManagedIdentitySignInLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let _b = _s - coalesce(toint("{BaselineDays}"), 30) * 1d;
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectAppIds = _arr(_i.app);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let ToolUserAgentMarkers = _lst("{ToolUserAgentMarkers:escapejson}");
+let SecondSignalUserAgents = _lst("{SecondSignalUserAgents:escapejson}");
+let GenericToolUserAgents = _lst("{GenericToolUserAgents:escapejson}");
+let ReportedInfraIPs = _lst(tolower("{ReportedInfraIPs:escapejson}"));
+let VendorAppIds = _lst(tolower("{VendorAppIds:escapejson}"));
+let HasIPs = array_length(SuspectIPs) > 0;
+let HasAppIds = array_length(SuspectAppIds) > 0;
+let Sp = materialize(union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Kind:string, AppId:string, Name:string, SpId:string, IP:string, ResultType:string, Resource:string, KeyId:string, CredType:string, TokenId:string, Location:string, UserAgent:string)[]),
+    (
+    AADServicePrincipalSignInLogs
+    | where TimeGenerated between (_b .. _e)
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(AppId) in (ExIds) or tolower(ServicePrincipalId) in (ExIds))
+    | project TimeGenerated, Kind = "Service principal", AppId = tolower(tostring(AppId)), Name = tostring(ServicePrincipalName), SpId = tolower(tostring(ServicePrincipalId)), IP = tostring(IPAddress), ResultType = tostring(ResultType), Resource = tostring(ResourceDisplayName), KeyId = tolower(tostring(ServicePrincipalCredentialKeyId)), CredType = tostring(ClientCredentialType), TokenId = tostring(UniqueTokenIdentifier), Location = tostring(Location), UserAgent = tostring(column_ifexists("UserAgent", ""))
+    ),
+    (
+    AADManagedIdentitySignInLogs
+    | where TimeGenerated between (_b .. _e)
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(AppId) in (ExIds) or tolower(ServicePrincipalId) in (ExIds))
+    | project TimeGenerated, Kind = "Managed identity", AppId = tolower(tostring(AppId)), Name = tostring(ServicePrincipalName), SpId = tolower(tostring(ServicePrincipalId)), IP = tostring(IPAddress), ResultType = tostring(ResultType), Resource = tostring(ResourceDisplayName), KeyId = tolower(tostring(ServicePrincipalCredentialKeyId)), CredType = tostring(ClientCredentialType), TokenId = tostring(UniqueTokenIdentifier), Location = tostring(Location), UserAgent = tostring(column_ifexists("UserAgent", ""))
+    ));
+let Known = Sp | where TimeGenerated < _s and ResultType == "0" | distinct AppId, IP | extend KnownIp = true;
+let Base = Sp | where TimeGenerated < _s | summarize BaseSignIns = count() by AppId;
+let Flagged = Sp
+| where TimeGenerated >= _s and (ResultType == "0" or (array_length(VendorAppIds) > 0 and AppId in (VendorAppIds)))
+| join kind=leftouter Known on AppId, IP
+| join kind=leftouter Base on AppId
+| extend Ok = ResultType == "0"
+| extend SuspectIp = HasIPs and (tolower(IP) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(IP, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(IP, SuspectV6), false)))), SuspectApp = HasAppIds and (AppId in (SuspectAppIds) or SpId in (SuspectAppIds)), ReportedIp = array_length(ReportedInfraIPs) > 0 and IP in (ReportedInfraIPs), VendorApp = array_length(VendorAppIds) > 0 and AppId in (VendorAppIds), NewIp = isnull(KnownIp) and isnotnull(BaseSignIns) and isnotempty(IP)
+| extend UaPublished = array_length(ToolUserAgentMarkers) > 0 and UserAgent has_any (ToolUserAgentMarkers) and not(array_length(SecondSignalUserAgents) > 0 and UserAgent has_any (SecondSignalUserAgents)), UaSecond = array_length(SecondSignalUserAgents) > 0 and UserAgent has_any (SecondSignalUserAgents), UaGeneric = array_length(GenericToolUserAgents) > 0 and UserAgent has_any (GenericToolUserAgents)
+| extend Reason = case(SuspectIp and Ok, "Suspect IP", SuspectApp and Ok, "Suspect application", ReportedIp and Ok, "Reported infrastructure address", VendorApp, "Third-party application under review", NewIp and Ok, "Address not seen for this application in baseline", "")
+| where isnotempty(Reason);
+let PerIp = Flagged | summarize AppsFromIp = dcount(AppId) by IP;
+Flagged
+| summarize SignIns = countif(Ok), FailedSignIns = countif(not(Ok)), Resources = make_set(Resource, 15), TokenIds = make_set(TokenId, 10), UserAgents = make_set(UserAgent, 5), PubUa = countif(UaPublished), SecondUa = countif(UaSecond), GenericUa = countif(UaGeneric), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Kind, Name, AppId, IP, Location, Reason, KeyId, CredType, SuspectIp, SuspectApp, ReportedIp, NewIp
+| join kind=leftouter PerIp on IP
+| extend ToolUa = case(PubUa > 0, "Published marker", SecondUa > 0, "Second signal only", GenericUa > 0, "Generic, weak", "None")
+| project Kind, ["Service Principal"] = Name, ["App ID"] = AppId, ["Source IP"] = IP, Location, Reason, ["Applications From This Address"] = AppsFromIp, ["Credential Type"] = CredType, ["Credential Key ID"] = KeyId, Successful = SignIns, Failed = FailedSignIns, ["Matches Suspect List"] = SuspectIp or SuspectApp, ["On Reported Infrastructure List"] = ReportedIp, ["New Address For Application"] = NewIp, ["Tool User Agent"] = ToolUa, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 15 Resources"] = strcat_array(Resources, ", "), ["First 10 Token IDs"] = strcat_array(TokenIds, ", "), ["First 5 User Agents"] = strcat_array(UserAgents, " | ")
+| extend Severity = case(Successful > 0 and (["Matches Suspect List"] == true or ["On Reported Infrastructure List"] == true), "Critical", Successful > 0 and ["Applications From This Address"] >= 3, "High", Reason startswith "Third-party", case(Successful > 0 and ["Tool User Agent"] == "Published marker", "High", Successful > 0 and ["New Address For Application"] == true, "Medium", "Low"), "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Applications From This Address"] desc, Successful desc
+| project-reorder Severity
+| extend ["Matches Suspect List"] = iff(["Matches Suspect List"] == true, "Yes", "No"), ["On Reported Infrastructure List"] = iff(["On Reported Infrastructure List"] == true, "Yes", "No"), ["New Address For Application"] = iff(["New Address For Application"] == true, "Yes", "No")
+| take 100

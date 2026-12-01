@@ -1,0 +1,53 @@
+// HUNT: T3-08 Service principal sign-ins from one address: credential failures across applications, failure with success, tool user agents, many applications
+// MITRE ATT&CK: T1110.003, T1110.004, T1078.004
+// PURPOSE: Addresses that failed service principal sign-ins against several applications with credential error codes, that made many attempts in three minutes, that had a secret failure and a success, that sent published tool client strings, or that signed in as several applications.
+// FINGERPRINT
+// TABLES: AADServicePrincipalSignInLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let ToolUserAgentMarkers = _lst("{ToolUserAgentMarkers:escapejson}");
+let SecondSignalUserAgents = _lst("{SecondSignalUserAgents:escapejson}");
+let ProxyLeakUserAgents = _lst("{ProxyLeakUserAgents:escapejson}");
+let SpraySpMinApps = coalesce(toint("{SpraySpMinApps}"), 3);
+let SpBurstMin = coalesce(toint("{SpBurstMin}"), 50);
+let Sp = materialize(union isfuzzy=true
+    (datatable(TimeGenerated:datetime, IP:string, AppId:string, Name:string, ResultType:string, UA:string)[]),
+    (
+    AADServicePrincipalSignInLogs
+    | where TimeGenerated between (_s .. _e)
+    | where ResultType == "0" or ResultType in ("7000215", "7000222", "700027", "700016", "7000112", "7000218") or UserAgent has_any (ToolUserAgentMarkers) or UserAgent has_any (SecondSignalUserAgents) or UserAgent has_any (ProxyLeakUserAgents)
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(AppId) in (ExIds) or tolower(ServicePrincipalId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or array_length(SuspectIPs) == 0 or _isIocIP(IPAddress)
+    | project TimeGenerated, IP = tostring(IPAddress), AppId = tostring(AppId), Name = tostring(ServicePrincipalName), ResultType = tostring(ResultType), UA = tostring(UserAgent)
+    ));
+let Burst = Sp
+| summarize Attempts = count() by IP, Win = bin(TimeGenerated, 3m)
+| summarize Peak3 = max(Attempts) by IP;
+Sp
+| summarize Failures = countif(ResultType != "0"), SecretFails = countif(ResultType in ("7000215", "7000222")), Successes = countif(ResultType == "0"), ToolUaHits = countif(UA has_any (ToolUserAgentMarkers) or UA has_any (SecondSignalUserAgents) or UA has_any (ProxyLeakUserAgents)), FailedApps = dcountif(AppId, ResultType != "0"), SuccessApps = dcountif(AppId, ResultType == "0"), AllApps = dcount(AppId), FailedNames = make_set_if(Name, ResultType != "0", 30), SuccessNames = make_set_if(Name, ResultType == "0", 20), Codes = make_set_if(ResultType, ResultType != "0", 6), UAs = make_set_if(UA, isnotempty(UA), 8), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by IP
+| join kind=leftouter Burst on IP
+| extend Peak3 = coalesce(Peak3, tolong(0))
+| extend Reason = case(ToolUaHits > 0, "Published tool client string in service principal sign-in", FailedApps >= SpraySpMinApps and Successes > 0, "Failures against several applications, and a success", FailedApps >= SpraySpMinApps, "Failures against several applications", Peak3 >= SpBurstMin, "Machine-speed volume of attempts", SecretFails > 0 and Successes > 0, "Secret failure and a success", AllApps >= SpraySpMinApps, "Several applications from one address", "")
+| where isnotempty(Reason)
+| project ["Source IP"] = IP, Reason, Failures, ["Applications Failed"] = FailedApps, ["Applications Signed In"] = SuccessApps, ["Applications In Total"] = AllApps, ["Peak Attempts In 3 Minutes"] = Peak3, ["Tool Client String Hits"] = ToolUaHits, ["Mixed Success"] = Failures > 0 and Successes > 0, ["Error Codes"] = strcat_array(Codes, ", "), ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 8 User Agents"] = strcat_array(UAs, " | "), ["First 30 Failed Applications"] = strcat_array(FailedNames, ", "), ["First 20 Successful Applications"] = strcat_array(SuccessNames, ", ")
+| extend Severity = case(["Tool Client String Hits"] > 0, "Critical", Reason startswith "Failures" and ["Mixed Success"] == true, "Critical", Reason startswith "Failures", "High", Reason startswith "Machine", "High", Reason startswith "Secret", "Medium", "Low")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Tool Client String Hits"] desc, ["Applications Failed"] desc, ["Applications In Total"] desc
+| project-reorder Severity
+| extend ["Mixed Success"] = iff(["Mixed Success"] == true, "Yes", "No")
+| take 200

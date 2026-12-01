@@ -1,0 +1,34 @@
+// HUNT: T5-01 Control-plane timeline for suspect actors
+// MITRE ATT&CK: T1078.004, T1526, T1580
+// PURPOSE: Every Azure Resource Manager operation by the suspect addresses, applications, accounts or token IDs, one row per operation.
+// IOC-DRIVEN
+// TABLES: AzureActivity
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectAppIds = _arr(_i.app);
+let SuspectAccounts = _arr(_i.acct);
+let SuspectTokenIds = _arr(_i.tok);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let HasIPs = array_length(SuspectIPs) > 0;
+let HasAppIds = array_length(SuspectAppIds) > 0;
+let HasAccounts = array_length(SuspectAccounts) > 0;
+let HasTokens = array_length(SuspectTokenIds) > 0;
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Caller:string, CallerIp:string, AppId:string, TokenId:string, Operation:string, Status:string, SubStatus:string, ResourceId:string, ResourceGroup:string, CorrelationId:string)[]),
+    (
+    AzureActivity
+    | where TimeGenerated between (_s .. _e)
+    | where ((HasIPs and (tolower(CallerIpAddress) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(CallerIpAddress, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(CallerIpAddress, SuspectV6), false))))) or (HasAccounts and tolower(Caller) in (SuspectAccounts)) or (HasAppIds and (tolower(Caller) in (SuspectAppIds) or Claims has_any (SuspectAppIds))) or (HasTokens and Claims has_any (SuspectTokenIds)))
+    | extend C = parse_json(Claims)
+    | extend AppId = tostring(C.appid), TokenId = tostring(C.uti), CallerObjectId = tostring(C["http://schemas.microsoft.com/identity/claims/objectidentifier"])
+    | project TimeGenerated, Caller = tostring(Caller), CallerIp = tostring(CallerIpAddress), AppId, TokenId, Operation = tostring(OperationNameValue), Status = tostring(ActivityStatusValue), SubStatus = tostring(ActivitySubstatusValue), ResourceId = tolower(tostring(_ResourceId)), ResourceGroup = tolower(tostring(ResourceGroup)), CorrelationId = tostring(CorrelationId)
+    )
+| summarize Started = min(TimeGenerated), Ended = max(TimeGenerated), Statuses = make_set(Status, 6), SubStatuses = make_set(SubStatus, 4) by CorrelationId, Operation, Caller, AppId, TokenId, CallerIp, ResourceId
+| project ["Started (UTC)"] = format_datetime(Started, "yyyy-MM-dd HH:mm:ss"), Caller, ["App ID"] = AppId, ["Token ID"] = TokenId, ["Caller IP"] = CallerIp, Operation, Status = strcat_array(Statuses, ", "), Resource = ResourceId, ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", Started > ContainmentTime, "Yes", "No"), ["Sub Status"] = strcat_array(SubStatuses, ", "), ["Correlation ID"] = CorrelationId
+| sort by ["Started (UTC)"] asc
+| take 500

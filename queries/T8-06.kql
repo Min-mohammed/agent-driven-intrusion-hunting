@@ -1,0 +1,94 @@
+// HUNT: T8-06 Suspect user agents across web, sign-in and Graph logs
+// MITRE ATT&CK: T1071.001, T1078
+// PURPOSE: Events whose user agent contains one of the suspect user agent fragments, per source, address and identity.
+// IOC-DRIVEN
+// TABLES: AzureDiagnostics, AGWAccessLogs, AppServiceHTTPLogs, W3CIISLog, CommonSecurityLog, SigninLogs, AADNonInteractiveUserSignInLogs, MicrosoftGraphActivityLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectUserAgents = _arr(_i.ua);
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let ExposedHosts = _lst(tolower("{ExposedHosts:escapejson}"));
+let WafProducts = _lst("{WafProducts:escapejson}");
+let HasUAs = array_length(SuspectUserAgents) > 0;
+let HasHosts = array_length(ExposedHosts) > 0;
+let W = union isfuzzy=true
+    (datatable(TimeGenerated:datetime, rSrc:string, rIp:string, rSock:string, rHost:string, rUrl:string, rQuery:string, rMethod:string, rStatus:string, rBytes:string, rUA:string, rSite:string)[]),
+    (
+    AzureDiagnostics
+    | where TimeGenerated between (_s .. _e)
+    | where Category in~ ("FrontDoorAccessLog", "FrontdoorAccessLog")
+    | extend rSrc = "Front Door access log", rIp = coalesce(tostring(column_ifexists("clientIp_s", "")), tostring(column_ifexists("clientIP_s", ""))), rSock = coalesce(tostring(column_ifexists("socketIp_s", "")), tostring(column_ifexists("socketIP_s", ""))), rHost = coalesce(tostring(column_ifexists("hostName_s", "")), tostring(column_ifexists("host_s", ""))), rUrl = tostring(column_ifexists("requestUri_s", "")), rQuery = "", rMethod = tostring(column_ifexists("httpMethod_s", "")), rStatus = coalesce(tostring(column_ifexists("httpStatusCode_s", "")), tostring(column_ifexists("httpStatusCode_d", ""))), rBytes = coalesce(tostring(column_ifexists("responseBytes_s", "")), tostring(column_ifexists("responseBytes_d", ""))), rUA = tostring(column_ifexists("userAgent_s", "")), rSite = Resource
+    | where HasUAs and rUA has_any (SuspectUserAgents)
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    AzureDiagnostics
+    | where TimeGenerated between (_s .. _e)
+    | where Category =~ "ApplicationGatewayAccessLog"
+    | extend rSrc = "Application Gateway access log (AzureDiagnostics)", rIp = coalesce(tostring(column_ifexists("clientIP_s", "")), tostring(column_ifexists("clientIp_s", ""))), rSock = "", rHost = coalesce(tostring(column_ifexists("originalHost_s", "")), tostring(column_ifexists("host_s", ""))), rUrl = tostring(column_ifexists("requestUri_s", "")), rQuery = coalesce(tostring(extract(@"\?(.*)$", 1, tostring(column_ifexists("originalRequestUriWithArgs_s", "")))), tostring(column_ifexists("requestQuery_s", ""))), rMethod = tostring(column_ifexists("httpMethod_s", "")), rStatus = tostring(column_ifexists("httpStatus_d", "")), rBytes = tostring(column_ifexists("sentBytes_d", "")), rUA = tostring(column_ifexists("userAgent_s", "")), rSite = Resource
+    | where HasUAs and rUA has_any (SuspectUserAgents)
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    AGWAccessLogs
+    | where TimeGenerated between (_s .. _e)
+    | extend rSrc = "Application Gateway access log (AGWAccessLogs)", rIp = ClientIp, rSock = "", rHost = coalesce(OriginalHost, Host), rUrl = RequestUri, rQuery = coalesce(tostring(extract(@"\?(.*)$", 1, OriginalRequestUriWithArgs)), RequestQuery), rMethod = HttpMethod, rStatus = tostring(HttpStatus), rBytes = tostring(SentBytes), rUA = UserAgent, rSite = _ResourceId
+    | where HasUAs and rUA has_any (SuspectUserAgents)
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    AppServiceHTTPLogs
+    | where TimeGenerated between (_s .. _e)
+    | extend rSrc = "App Service HTTP log", rIp = CIp, rSock = "", rHost = CsHost, rUrl = CsUriStem, rQuery = CsUriQuery, rMethod = CsMethod, rStatus = tostring(ScStatus), rBytes = tostring(ScBytes), rUA = UserAgent, rSite = _ResourceId
+    | where HasUAs and rUA has_any (SuspectUserAgents)
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    W3CIISLog
+    | where TimeGenerated between (_s .. _e)
+    | extend rSrc = "IIS log", rIp = cIP, rSock = "", rHost = csHost, rUrl = csUriStem, rQuery = csUriQuery, rMethod = csMethod, rStatus = scStatus, rBytes = tostring(scBytes), rUA = csUserAgent, rSite = Computer
+    | where HasUAs and rUA has_any (SuspectUserAgents)
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    CommonSecurityLog
+    | where TimeGenerated between (_s .. _e)
+    | where isnotempty(RequestURL)
+    | where DeviceProduct has_any (WafProducts) or DeviceVendor has_any (WafProducts)
+    | extend rSrc = strcat("CEF: ", DeviceVendor, " ", DeviceProduct), rIp = SourceIP, rSock = "", rHost = DestinationHostName, rUrl = RequestURL, rQuery = "", rMethod = RequestMethod, rStatus = EventOutcome, rBytes = tostring(SentBytes), rUA = RequestClientApplication, rSite = Computer
+    | where HasUAs and rUA has_any (SuspectUserAgents)
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    )
+| where not(HasHosts) or tolower(rHost) in (ExposedHosts)
+| extend UriPath = tostring(extract(@"^(?:https?://[^/?]+)?([^?]*)", 1, rUrl)), UriQuery = iff(isnotempty(rQuery), rQuery, tostring(extract(@"\?(.*)$", 1, rUrl)))
+| project TimeGenerated, LogSource = rSrc, ClientIp = rIp, SocketIp = rSock, SrcIp = iff(isnotempty(rSock), rSock, rIp), Host = tolower(rHost), UriPath, UriQuery, Method = toupper(rMethod), Status = toint(todouble(rStatus)), ResponseBytes = tolong(todouble(rBytes)), UserAgent = rUA, Site = rSite
+| project TimeGenerated, Source = strcat("Web: ", LogSource), IP = SrcIp, Identity = "", UserAgent, Target = Host;
+union
+    (W),
+    (union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Source:string, IP:string, Identity:string, UserAgent:string, Target:string)[]),
+    (
+    SigninLogs
+    | where TimeGenerated between (_s .. _e)
+    | where HasUAs and UserAgent has_any (SuspectUserAgents)
+    | project TimeGenerated, Source = "Entra interactive sign-in", IP = tostring(IPAddress), Identity = tostring(UserPrincipalName), UserAgent = tostring(UserAgent), Target = tostring(AppDisplayName)
+    ),
+    (
+    AADNonInteractiveUserSignInLogs
+    | where TimeGenerated between (_s .. _e)
+    | where HasUAs and UserAgent has_any (SuspectUserAgents)
+    | project TimeGenerated, Source = "Entra non-interactive sign-in", IP = tostring(IPAddress), Identity = tostring(UserPrincipalName), UserAgent = tostring(UserAgent), Target = tostring(AppDisplayName)
+    ),
+    (
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated between (_s .. _e)
+    | where HasUAs and UserAgent has_any (SuspectUserAgents)
+    | project TimeGenerated, Source = "Microsoft Graph request", IP = tostring(IPAddress), Identity = tostring(coalesce(ServicePrincipalId, UserId)), UserAgent = tostring(UserAgent), Target = tostring(AppId)
+    ))
+| summarize Events = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Targets = make_set(Target, 10) by Source, IP, Identity, UserAgent
+| project Source, ["Source IP"] = IP, Identity, ["User Agent"] = UserAgent, Events, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 10 Targets"] = strcat_array(Targets, ", ")
+| sort by ["First Seen (UTC)"] asc
+| take 500

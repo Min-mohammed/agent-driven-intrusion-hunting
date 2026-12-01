@@ -1,0 +1,49 @@
+// HUNT: T5-06 Role assignment and role definition changes
+// MITRE ATT&CK: T1098.003, T1098
+// PURPOSE: Azure role assignment writes and deletes, custom role definition writes and elevate-access actions, with the role where its ID is well known.
+// FINGERPRINT
+// TABLES: AzureActivity
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectAppIds = _arr(_i.app);
+let SuspectAccounts = _arr(_i.acct);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let HasIPs = array_length(SuspectIPs) > 0;
+let HasAppIds = array_length(SuspectAppIds) > 0;
+let HasAccounts = array_length(SuspectAccounts) > 0;
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, CorrelationId:string, Operation:string, Status:string, Caller:string, CallerIp:string, AppId:string, CallerObjectId:string, Scope:string, RoleDefId:string, PrincipalId:string)[]),
+    (
+    AzureActivity
+    | where TimeGenerated between (_s .. _e)
+    | where OperationNameValue has "Microsoft.Authorization" and OperationNameValue has_any ("roleAssignments/write", "roleAssignments/delete", "roleDefinitions/write", "elevateAccess/action")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(CallerIpAddress))
+    | where array_length(ExIds) == 0 or not(tolower(Caller) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(CallerIpAddress) or (array_length(IocIds) > 0 and (tolower(Caller) in (IocIds) or Claims has_any (IocIds)))
+    | extend C = parse_json(Claims)
+    | extend AppId = tostring(C.appid), TokenId = tostring(C.uti), CallerObjectId = tostring(C["http://schemas.microsoft.com/identity/claims/objectidentifier"])
+    | project TimeGenerated, CorrelationId = tostring(CorrelationId), Operation = tostring(OperationNameValue), Status = tostring(ActivityStatusValue), Caller = tostring(Caller), CallerIp = tostring(CallerIpAddress), AppId, CallerObjectId = tolower(CallerObjectId), Scope = tolower(tostring(_ResourceId)), RoleDefId = tolower(tostring(extract(@"roleDefinitions/([0-9a-fA-F-]+)", 1, Properties))), PrincipalId = tolower(tostring(extract(@"[Pp]rincipalId\W+([0-9a-fA-F-]+)", 1, Properties)))
+    )
+| summarize Started = min(TimeGenerated), Statuses = make_set(Status, 6), RoleDefId = max(RoleDefId), PrincipalId = max(PrincipalId), CallerObjectId = max(CallerObjectId) by CorrelationId, Operation, Caller, AppId, CallerIp, Scope
+| extend Role = case(RoleDefId == "8e3af657-a8ff-443c-a75c-2fe8c4bcb635", "Owner", RoleDefId == "b24988ac-6180-42a0-ab88-20f7382dd24c", "Contributor", RoleDefId == "18d7d88d-d35e-4fb5-a5c3-7773c20a72d9", "User Access Administrator", RoleDefId == "f58310d9-a9f6-439a-9e8d-f62e7b41a168", "Role Based Access Control Administrator", RoleDefId == "00482a5a-887f-4fb3-b363-3b7fe8e74483", "Key Vault Administrator", RoleDefId == "b86a8fe4-44ce-4948-aee5-eccb2c155cd7", "Key Vault Secrets Officer", RoleDefId == "4633458b-17de-408a-b874-0445c86b69e6", "Key Vault Secrets User", RoleDefId == "b7e6dc6d-f1e8-4753-8033-0f276bb0955b", "Storage Blob Data Owner", RoleDefId == "ba92f5b4-2d11-453d-a403-e96b0029c9fe", "Storage Blob Data Contributor", RoleDefId == "2a2b9908-6ea1-4ae2-8e65-a410df84e7d1", "Storage Blob Data Reader", RoleDefId == "17d1049b-9a84-46fb-8f53-869881c3d3ab", "Storage Account Contributor", RoleDefId == "9980e02c-c2be-4d73-94e8-173b1dc7cf3c", "Virtual Machine Contributor", isempty(RoleDefId), "Not recorded in this event", strcat("Role definition ", RoleDefId))
+| extend SelfAssigned = isnotempty(PrincipalId) and (PrincipalId == CallerObjectId or PrincipalId == tolower(Caller))
+| extend Suspect = (HasIPs and (tolower(CallerIp) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(CallerIp, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(CallerIp, SuspectV6), false))))) or (HasAccounts and tolower(Caller) in (SuspectAccounts)) or (HasAppIds and (tolower(AppId) in (SuspectAppIds) or tolower(Caller) in (SuspectAppIds) or CallerObjectId in (SuspectAppIds) or PrincipalId in (SuspectAppIds)))
+| project ["Started (UTC)"] = format_datetime(Started, "yyyy-MM-dd HH:mm:ss"), Operation, Status = strcat_array(Statuses, ", "), Role, Caller, ["App ID"] = AppId, ["Caller IP"] = CallerIp, ["Assigned To Principal ID"] = PrincipalId, ["Assigned To Self"] = SelfAssigned, ["Matches Suspect List"] = Suspect, Scope, ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", Started > ContainmentTime, "Yes", "No"), ["Correlation ID"] = CorrelationId
+| extend Severity = iff(["Assigned To Self"] == true or ["Matches Suspect List"] == true, "High", "Medium")
+| sort by ["Started (UTC)"] asc
+| project-reorder Severity
+| extend ["Assigned To Self"] = iff(["Assigned To Self"] == true, "Yes", "No"), ["Matches Suspect List"] = iff(["Matches Suspect List"] == true, "Yes", "No")
+| take 250

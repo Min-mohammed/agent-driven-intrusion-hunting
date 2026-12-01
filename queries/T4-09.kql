@@ -1,0 +1,84 @@
+// HUNT: T4-09 Password spray rhythm by source address
+// MITRE ATT&CK: T1110.003, T1110.001
+// PURPOSE: Addresses with many failed user sign-ins across many accounts, with the median gap between attempts, the number of 10-minute windows that hit many accounts at a machine rhythm, and the number of user agents used.
+// FINGERPRINT
+// TABLES: SigninLogs, AADNonInteractiveUserSignInLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let SprayMinFailures = coalesce(toint("{SprayMinFailures}"), 50);
+let SprayMinUsers = coalesce(toint("{SprayMinUsers}"), 10);
+let SprayBurstMinUsers = coalesce(toint("{SprayBurstMinUsers}"), 20);
+let SprayMedianGapSec = coalesce(toint("{SprayMedianGapSec}"), 3);
+let F = materialize(union isfuzzy=true
+    (datatable(TimeGenerated:datetime, IP:string, Upn:string, ResultType:string, UserAgent:string)[]),
+    (
+    SigninLogs
+    | where TimeGenerated between (_s .. _e)
+    | where ResultType in ("50126", "50053", "50034", "50055", "50056", "50057")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(UserPrincipalName) in (ExIds) or tolower(UserId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IPAddress) or (array_length(IocIds) > 0 and (tolower(UserPrincipalName) in (IocIds) or tolower(UserId) in (IocIds)))
+    | project TimeGenerated, IP = tostring(IPAddress), Upn = tolower(tostring(UserPrincipalName)), ResultType = tostring(ResultType), UserAgent = tostring(UserAgent)
+    ),
+    (
+    AADNonInteractiveUserSignInLogs
+    | where TimeGenerated between (_s .. _e)
+    | where ResultType in ("50126", "50053", "50034", "50055", "50056", "50057")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(UserPrincipalName) in (ExIds) or tolower(UserId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IPAddress) or (array_length(IocIds) > 0 and (tolower(UserPrincipalName) in (IocIds) or tolower(UserId) in (IocIds)))
+    | project TimeGenerated, IP = tostring(IPAddress), Upn = tolower(tostring(UserPrincipalName)), ResultType = tostring(ResultType), UserAgent = tostring(UserAgent)
+    ));
+let Hot = F | summarize Fc = count(), U = dcount(Upn) by IP | where Fc >= SprayMinFailures and U >= SprayMinUsers | project IP;
+let Ok = union isfuzzy=true
+    (datatable(IP:string, Upn:string)[]),
+    (
+    SigninLogs
+    | where TimeGenerated between (_s .. _e)
+    | where ResultType == "0" and tostring(IPAddress) in (Hot)
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(UserPrincipalName) in (ExIds) or tolower(UserId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IPAddress) or (array_length(IocIds) > 0 and (tolower(UserPrincipalName) in (IocIds) or tolower(UserId) in (IocIds)))
+    | project IP = tostring(IPAddress), Upn = tolower(tostring(UserPrincipalName))
+    ),
+    (
+    AADNonInteractiveUserSignInLogs
+    | where TimeGenerated between (_s .. _e)
+    | where ResultType == "0" and tostring(IPAddress) in (Hot)
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(UserPrincipalName) in (ExIds) or tolower(UserId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IPAddress) or (array_length(IocIds) > 0 and (tolower(UserPrincipalName) in (IocIds) or tolower(UserId) in (IocIds)))
+    | project IP = tostring(IPAddress), Upn = tolower(tostring(UserPrincipalName))
+    )
+| summarize SuccessUsers = dcount(Upn), SuccessSet = make_set(Upn, 20) by IP;
+let Fail = materialize(F
+| where IP in (Hot)
+| sort by IP asc, TimeGenerated asc
+| extend GapSec = iff(prev(IP) == IP and bin(prev(TimeGenerated), 10m) == bin(TimeGenerated, 10m), (TimeGenerated - prev(TimeGenerated)) / 1s, real(null)));
+let Win = Fail
+| summarize BinUsers = dcount(Upn), BinMedianGap = percentile(GapSec, 50) by IP, Bin = bin(TimeGenerated, 10m)
+| summarize PeakUsers = max(BinUsers), MachineWindows = countif(BinUsers >= SprayBurstMinUsers and BinMedianGap <= SprayMedianGapSec) by IP;
+Fail
+| summarize Failures = count(), Users = dcount(Upn), Lockouts = countif(ResultType == "50053"), UnknownUsers = countif(ResultType == "50034"), MedianGapSec = percentile(GapSec, 50), UserAgents = dcount(UserAgent), ActiveHours = dcount(bin(TimeGenerated, 1h)), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by IP
+| where Failures >= SprayMinFailures and Users >= SprayMinUsers
+| join kind=leftouter Ok on IP
+| join kind=leftouter Win on IP
+| project ["Source IP"] = IP, Failures, ["Accounts Targeted"] = Users, ["Lockout Responses"] = Lockouts, ["Unknown Account Responses"] = UnknownUsers, ["Median Seconds Between Attempts"] = round(MedianGapSec, 2), ["Peak Accounts In 10 Minutes"] = coalesce(PeakUsers, 0), ["Machine Cadence Windows"] = coalesce(MachineWindows, 0), ["Distinct User Agents"] = UserAgents, ["Active Hours"] = ActiveHours, ["Accounts Signed In From This Address"] = coalesce(SuccessUsers, 0), ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 20 Successful Accounts"] = strcat_array(SuccessSet, ", ")
+| extend Severity = case(["Machine Cadence Windows"] > 0 and ["Accounts Signed In From This Address"] > 0, "High", ["Machine Cadence Windows"] > 0, "Medium", "Low")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Accounts Signed In From This Address"] desc, Failures desc
+| project-reorder Severity
+| take 100

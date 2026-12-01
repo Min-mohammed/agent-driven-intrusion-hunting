@@ -1,0 +1,123 @@
+// HUNT: T6-03 Outbound traffic to request-capture and transfer services
+// MITRE ATT&CK: T1567, T1041, T1048, T1071.001
+// PURPOSE: Connections, DNS queries, proxy records and command lines that name a request-capture, tunnelling or file-drop service, with a payload hint where a command line is available.
+// FINGERPRINT
+// TABLES: DeviceNetworkEvents, DeviceEvents, DeviceProcessEvents, SecurityEvent, Event, Syslog, CommonSecurityLog, DnsEvents, ASimDnsActivityLogs, AZFWApplicationRule
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let RequestCaptureDomains = _lst("{RequestCaptureDomains:escapejson}");
+let ReportedInfraDomains = _lst(tolower("{ReportedInfraDomains:escapejson}"));
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Host:string, Evidence:string, Process:string, Destination:string, Cmd:string, Bytes:long)[]),
+    (
+    DeviceNetworkEvents
+    | where TimeGenerated between (_s .. _e)
+    | where RemoteUrl has_any (RequestCaptureDomains)
+    | where not(tolower(trim(@"[.\s]+", tostring(RemoteUrl))) in ("polling.oastify.com", "polling.burpcollaborator.net"))
+    | project TimeGenerated, Host = tostring(DeviceName), Evidence = "Endpoint network connection", Process = tostring(InitiatingProcessFileName), Destination = tostring(RemoteUrl), Cmd = tostring(InitiatingProcessCommandLine), Bytes = tolong(0)
+    ),
+    (
+    DeviceEvents
+    | where TimeGenerated between (_s .. _e)
+    | where ActionType == "DnsQueryResponse"
+    | extend DnsName = tostring(parse_json(AdditionalFields).DnsQueryString)
+    | where DnsName has_any (RequestCaptureDomains)
+    | where not(tolower(trim(@"[.\s]+", DnsName)) in ("polling.oastify.com", "polling.burpcollaborator.net"))
+    | project TimeGenerated, Host = tostring(DeviceName), Evidence = "Endpoint DNS query (DeviceEvents)", Process = tostring(InitiatingProcessFileName), Destination = DnsName, Cmd = tostring(InitiatingProcessCommandLine), Bytes = tolong(0)
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, pSrc:string, pHost:string, pUser:string, pParent:string, pGrand:string, pParentCmd:string, pImage:string, pPath:string, pCmd:string, pHash:string)[]),
+        (
+        DeviceProcessEvents
+        | where TimeGenerated between (_s .. _e)
+        | extend pSrc = "Defender for Endpoint", pHost = DeviceName, pUser = strcat(AccountDomain, @"\", AccountName), pParent = tolower(InitiatingProcessFileName), pGrand = tolower(InitiatingProcessParentFileName), pParentCmd = InitiatingProcessCommandLine, pImage = tolower(FileName), pPath = FolderPath, pCmd = ProcessCommandLine, pHash = SHA256
+        | where pCmd has_any (RequestCaptureDomains) or (pImage in ("curl.exe", "curl", "wget", "nc", "ncat", "nc.exe") and (pCmd matches regex @"https?://\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}" or pCmd matches regex @"(?i)\s-[ec]\s"))
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        SecurityEvent
+        | where TimeGenerated between (_s .. _e)
+        | where EventID == 4688
+        | extend pSrc = "Security event 4688", pHost = Computer, pUser = Account, pParent = tolower(tostring(extract(@"([^\\/]+)$", 1, ParentProcessName))), pGrand = "", pParentCmd = "", pImage = tolower(tostring(extract(@"([^\\/]+)$", 1, NewProcessName))), pPath = NewProcessName, pCmd = CommandLine, pHash = ""
+        | where pCmd has_any (RequestCaptureDomains) or (pImage in ("curl.exe", "curl", "wget", "nc", "ncat", "nc.exe") and (pCmd matches regex @"https?://\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}" or pCmd matches regex @"(?i)\s-[ec]\s"))
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        Event
+        | where TimeGenerated between (_s .. _e)
+        | where Source == "Microsoft-Windows-Sysmon" and EventID == 1
+        | extend pSrc = "Sysmon event 1", pHost = Computer, pUser = tostring(extract(@"<Data Name=""User"">([^<]*)</Data>", 1, EventData)), pPath = tostring(extract(@"<Data Name=""Image"">([^<]*)</Data>", 1, EventData)), pCmd = tostring(extract(@"<Data Name=""CommandLine"">([^<]*)</Data>", 1, EventData)), pParentPath = tostring(extract(@"<Data Name=""ParentImage"">([^<]*)</Data>", 1, EventData)), pParentCmd = tostring(extract(@"<Data Name=""ParentCommandLine"">([^<]*)</Data>", 1, EventData)), pHash = tostring(extract(@"SHA256=([0-9A-Fa-f]+)", 1, EventData))
+        | extend pParent = tolower(tostring(extract(@"([^\\/]+)$", 1, pParentPath))), pGrand = "", pImage = tolower(tostring(extract(@"([^\\/]+)$", 1, pPath)))
+        | where pCmd has_any (RequestCaptureDomains) or (pImage in ("curl.exe", "curl", "wget", "nc", "ncat", "nc.exe") and (pCmd matches regex @"https?://\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}" or pCmd matches regex @"(?i)\s-[ec]\s"))
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        Syslog
+        | where TimeGenerated between (_s .. _e)
+        | where SyslogMessage has "type=SYSCALL" and SyslogMessage has_any ("syscall=59", "SYSCALL=execve")
+        | extend pSrc = "Linux audit SYSCALL execve", pHost = Computer, pUser = coalesce(tostring(extract(@" UID=""([^""]+)""", 1, SyslogMessage)), tostring(extract(@" uid=(\d+)", 1, SyslogMessage))), pParent = "", pGrand = "", pParentCmd = strcat("ppid=", tostring(extract(@" ppid=(\d+)", 1, SyslogMessage))), pImage = tolower(tostring(extract(@" comm=""([^""]+)""", 1, SyslogMessage))), pPath = tostring(extract(@" exe=""([^""]+)""", 1, SyslogMessage)), pCmd = "", pHash = ""
+        | where pCmd has_any (RequestCaptureDomains) or (pImage in ("curl.exe", "curl", "wget", "nc", "ncat", "nc.exe") and (pCmd matches regex @"https?://\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}" or pCmd matches regex @"(?i)\s-[ec]\s"))
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        ),
+        (
+        Syslog
+        | where TimeGenerated between (_s .. _e)
+        | where SyslogMessage has "type=EXECVE"
+        | extend pSrc = "Linux audit EXECVE", pHost = Computer, pUser = "", pParent = "", pGrand = "", pParentCmd = "", pPath = tostring(extract(@" a0=""?([^"" ]+)", 1, SyslogMessage)), pCmd = tostring(extract(@"(a0=.*)$", 1, SyslogMessage)), pHash = ""
+        | extend pImage = tolower(tostring(extract(@"([^/]+)$", 1, pPath)))
+        | where pCmd has_any (RequestCaptureDomains) or (pImage in ("curl.exe", "curl", "wget", "nc", "ncat", "nc.exe") and (pCmd matches regex @"https?://\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}" or pCmd matches regex @"(?i)\s-[ec]\s"))
+        | project TimeGenerated, pSrc, pHost, pUser, pParent, pGrand, pParentCmd, pImage, pPath, pCmd, pHash
+        )
+    | project TimeGenerated, LogSource = tostring(pSrc), Host = tostring(pHost), Account = tostring(pUser), Parent = tostring(pParent), GrandParent = tostring(pGrand), ParentCmd = tostring(pParentCmd), Image = tostring(pImage), ImagePath = tostring(pPath), Cmd = tostring(pCmd), Sha256 = tostring(pHash)
+    | extend RawIp = tostring(extract(@"https?://(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})", 1, Cmd))
+    | where Cmd has_any (RequestCaptureDomains) or (isnotempty(RawIp) and not(coalesce(ipv4_is_private(RawIp), false))) or (Image in ("nc", "ncat", "nc.exe") and Cmd matches regex @"(?i)\s-[ec]\s")
+    | project TimeGenerated, Host, Evidence = case(Cmd has_any (RequestCaptureDomains), strcat("Command line (", LogSource, ")"), Image in ("nc", "ncat", "nc.exe"), strcat("Reverse shell flag (", LogSource, ")"), strcat("Raw public IP transfer (", LogSource, ")")), Process = Image, Destination = coalesce(iff(isnotempty(tostring(extract(@"(https?://[^\s""']+)", 1, Cmd))), tostring(extract(@"(https?://[^\s""']+)", 1, Cmd)), ""), RawIp, "netcat"), Cmd, Bytes = tolong(0)
+    ),
+    (
+    CommonSecurityLog
+    | where TimeGenerated between (_s .. _e)
+    | where DestinationHostName has_any (RequestCaptureDomains) or RequestURL has_any (RequestCaptureDomains)
+    | where not(tolower(trim(@"[.\s]+", tostring(DestinationHostName))) in ("polling.oastify.com", "polling.burpcollaborator.net"))
+    | project TimeGenerated, Host = tostring(SourceIP), Evidence = strcat("Proxy or firewall: ", DeviceVendor, " ", DeviceProduct), Process = tostring(RequestClientApplication), Destination = tostring(coalesce(RequestURL, DestinationHostName)), Cmd = "", Bytes = tolong(SentBytes)
+    ),
+    (
+    DnsEvents
+    | where TimeGenerated between (_s .. _e)
+    | where Name has_any (RequestCaptureDomains)
+    | where not(tolower(trim(@"[.\s]+", tostring(Name))) in ("polling.oastify.com", "polling.burpcollaborator.net"))
+    | project TimeGenerated, Host = tostring(ClientIP), Evidence = "DNS query (DnsEvents)", Process = "", Destination = tostring(Name), Cmd = "", Bytes = tolong(0)
+    ),
+    (
+    ASimDnsActivityLogs
+    | where TimeGenerated between (_s .. _e)
+    | where DnsQuery has_any (RequestCaptureDomains)
+    | where not(tolower(trim(@"[.\s]+", tostring(DnsQuery))) in ("polling.oastify.com", "polling.burpcollaborator.net"))
+    | project TimeGenerated, Host = tostring(coalesce(SrcHostname, SrcIpAddr)), Evidence = "DNS query (ASIM)", Process = tostring(SrcProcessName), Destination = tostring(DnsQuery), Cmd = "", Bytes = tolong(0)
+    ),
+    (
+    AZFWApplicationRule
+    | where TimeGenerated between (_s .. _e)
+    | where Fqdn has_any (RequestCaptureDomains) or TargetUrl has_any (RequestCaptureDomains)
+    | where not(tolower(trim(@"[.\s]+", tostring(Fqdn))) in ("polling.oastify.com", "polling.burpcollaborator.net"))
+    | project TimeGenerated, Host = tostring(SourceIp), Evidence = strcat("Azure Firewall application rule: ", Action), Process = "", Destination = tostring(coalesce(TargetUrl, Fqdn)), Cmd = "", Bytes = tolong(0)
+    ),
+    (
+    Event
+    | where TimeGenerated between (_s .. _e)
+    | where Source == "Microsoft-Windows-Sysmon" and EventID == 22
+    | where EventData has_any (RequestCaptureDomains)
+    | extend QueryName = tostring(extract(@"<Data Name=""QueryName"">([^<]*)</Data>", 1, EventData))
+    | where not(tolower(trim(@"[.\s]+", QueryName)) in ("polling.oastify.com", "polling.burpcollaborator.net"))
+    | project TimeGenerated, Host = tostring(Computer), Evidence = "DNS query (Sysmon event 22)", Process = tostring(extract(@"<Data Name=""Image"">([^<]*)</Data>", 1, EventData)), Destination = QueryName, Cmd = "", Bytes = tolong(0)
+    )
+| extend Service = tolower(tostring(extract(@"(?:https?://)?([^/:\s]+)", 1, Destination)))
+| extend Payload = case(isempty(Cmd), "Not available from this source", Cmd has_any ("pfx", "pem", "cer", "id_rsa", "PrivateKey", "certificate"), "Certificate or key", Cmd matches regex @"(\s-F\s|--form\b|--upload-file\b|\s-T\s|(?i:-InFile)|--data-binary\s+@|\s-d\s+@)", "File upload", Cmd matches regex @"(\s-d\s|--data\b|(?i:-Body)\b|\$\(|\|\s*curl)", "Command output or data post", "Not classified")
+| summarize Events = count(), DistinctDestinations = dcount(Destination), Bytes = sum(Bytes), Reported = countif(Destination has_any (ReportedInfraDomains) or Cmd has_any (ReportedInfraDomains)), Callbacks = countif(isnotempty(@"{CallbackNamePattern}") and Destination matches regex @"{CallbackNamePattern}"), Payloads = make_set(Payload, 5), Commands = make_set(substring(Cmd, 0, 300), 8), Destinations = make_set(Destination, 15), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Host, Evidence, Process, Service
+| project Host, Evidence, Process, Service, Events, ["Distinct Destinations"] = DistinctDestinations, ["Contacts With Reported Domains"] = Reported, ["Contacts With Published Callback Names"] = Callbacks, ["Bytes Sent"] = Bytes, ["Payload Hint"] = strcat_array(Payloads, ", "), ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 15 Destinations"] = strcat_array(Destinations, ", "), ["First 8 Commands"] = strcat_array(Commands, " || ")
+| extend Severity = iff(["Contacts With Reported Domains"] > 0 or ["Contacts With Published Callback Names"] > 0, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Distinct Destinations"] desc, Events desc
+| project-reorder Severity
+| take 100

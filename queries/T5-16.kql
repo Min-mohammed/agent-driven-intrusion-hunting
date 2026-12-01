@@ -1,0 +1,43 @@
+// HUNT: T5-16 Self-hosted runners registered with a published name, or registered repeatedly by one actor
+// MITRE ATT&CK: T1098, T1543, T1195.002
+// PURPOSE: Self-hosted runner registrations in the source control audit log, with the registrations whose runner name fits the published name pattern and the actors who registered runners several times in one hour.
+// FINGERPRINT
+// TABLES: GitHubAuditLogsV2_CL, GitHubAuditLogsV3_CL, GitHubAuditLogPolling_CL
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let RunnerReRegisterMin = coalesce(toint("{RunnerReRegisterMin}"), 3);
+let R = union isfuzzy=true
+    (datatable(EventTime:datetime, Action:string, Actor:string, Repo:string, Org:string, Runner:string, IP:string)[]),
+    (
+    GitHubAuditLogsV2_CL
+    | where TimeGenerated between (_s .. _e)
+    | extend EventTime = coalesce(unixtime_milliseconds_todatetime(todouble(column_ifexists("CreatedAt", real(null)))), TimeGenerated)
+    | project EventTime, Action = tostring(column_ifexists("Action", "")), Actor = tostring(column_ifexists("Actor", "")), Repo = tostring(column_ifexists("Repo", "")), Org = tostring(column_ifexists("Org", "")), Runner = tostring(column_ifexists("RunnerName", "")), IP = tostring(column_ifexists("ActorIp", ""))
+    ),
+    (
+    GitHubAuditLogsV3_CL
+    | where TimeGenerated between (_s .. _e)
+    | extend EventTime = coalesce(unixtime_milliseconds_todatetime(todouble(column_ifexists("CreatedAt", real(null)))), TimeGenerated)
+    | project EventTime, Action = tostring(column_ifexists("Action", "")), Actor = tostring(column_ifexists("Actor", "")), Repo = tostring(column_ifexists("Repo", "")), Org = tostring(column_ifexists("Org", "")), Runner = tostring(column_ifexists("RunnerName", "")), IP = tostring(column_ifexists("ActorIp", ""))
+    ),
+    (
+    GitHubAuditLogPolling_CL
+    | where TimeGenerated between (_s .. _e)
+    | extend EventTime = coalesce(unixtime_milliseconds_todatetime(todouble(column_ifexists("created_at_d", real(null)))), TimeGenerated)
+    | project EventTime, Action = tostring(column_ifexists("action_s", "")), Actor = tostring(column_ifexists("actor_s", "")), Repo = tostring(column_ifexists("repo_s", "")), Org = tostring(column_ifexists("org_s", "")), Runner = tostring(column_ifexists("runner_name_s", "")), IP = tostring(column_ifexists("actor_ip_s", ""))
+    )
+| where Action has "register_self_hosted_runner"
+| extend NameMatch = isnotempty(@"{RunnerNamePattern}") and Runner matches regex @"{RunnerNamePattern}";
+let Hourly = R
+| summarize Regs = count() by Actor, Hour = bin(EventTime, 1h)
+| summarize PeakPerHour = max(Regs) by Actor;
+R
+| summarize Registrations = count(), Named = countif(NameMatch), Distinct = dcount(Runner), Names = make_set(Runner, 10), Orgs = make_set(Org, 5), IPs = make_set(IP, 3), FirstSeen = min(EventTime), LastSeen = max(EventTime) by Actor
+| join kind=leftouter Hourly on Actor
+| where Named > 0 or PeakPerHour >= RunnerReRegisterMin
+| project Actor, Registrations, ["Registrations Matching The Name Pattern"] = Named, ["Peak Registrations In An Hour"] = PeakPerHour, ["Distinct Runner Names"] = Distinct, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), Organizations = strcat_array(Orgs, ", "), ["Source IPs"] = strcat_array(IPs, ", "), ["First 10 Runner Names"] = strcat_array(Names, ", ")
+| extend Severity = iff(["Registrations Matching The Name Pattern"] > 0, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Registrations Matching The Name Pattern"] desc, ["Peak Registrations In An Hour"] desc
+| project-reorder Severity
+| take 100

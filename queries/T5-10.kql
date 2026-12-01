@@ -1,0 +1,44 @@
+// HUNT: T5-10 Destructive operations: mass delete and deletion of backups, snapshots or immutability policies
+// MITRE ATT&CK: T1485, T1490
+// PURPOSE: Successful delete operations per caller per hour, with the share that touches backup, snapshot or immutability resources.
+// FINGERPRINT
+// TABLES: AzureActivity
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let DestructiveMinDeletes = coalesce(toint("{DestructiveMinDeletes}"), 10);
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Caller:string, CallerIp:string, AppId:string, TokenId:string, Operation:string, Status:string, SubStatus:string, ResourceId:string, ResourceGroup:string, CorrelationId:string)[]),
+    (
+    AzureActivity
+    | where TimeGenerated between (_s .. _e)
+    | where OperationNameValue endswith "/delete"
+    | where ActivityStatusValue in~ ("Success", "Succeeded")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(CallerIpAddress))
+    | where array_length(ExIds) == 0 or not(tolower(Caller) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(CallerIpAddress) or (array_length(IocIds) > 0 and (tolower(Caller) in (IocIds) or Claims has_any (IocIds)))
+    | extend C = parse_json(Claims)
+    | extend AppId = tostring(C.appid), TokenId = tostring(C.uti), CallerObjectId = tostring(C["http://schemas.microsoft.com/identity/claims/objectidentifier"])
+    | project TimeGenerated, Caller = tostring(Caller), CallerIp = tostring(CallerIpAddress), AppId, TokenId, Operation = tostring(OperationNameValue), Status = tostring(ActivityStatusValue), SubStatus = tostring(ActivitySubstatusValue), ResourceId = tolower(tostring(_ResourceId)), ResourceGroup = tolower(tostring(ResourceGroup)), CorrelationId = tostring(CorrelationId)
+    )
+| extend IsRecovery = Operation has_any ("RecoveryServices", "DataProtection", "snapshots", "restorePointCollections", "immutabilityPolicies"), ResType = tostring(extract(@"^(.*)/[^/]+$", 1, Operation))
+| summarize Deletes = dcount(CorrelationId), Recovery = dcountif(CorrelationId, IsRecovery), ResCount = dcount(ResourceId), Types = make_set(ResType, 10), Res = make_set(ResourceId, 20), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), IPs = make_set(CallerIp, 10), Apps = make_set(AppId, 5) by Caller, Hour = bin(TimeGenerated, 1h)
+| where Deletes >= DestructiveMinDeletes or Recovery > 0
+| project Caller, ["App IDs"] = strcat_array(Apps, ", "), ["First 10 Caller Addresses"] = strcat_array(IPs, ", "), ["Hour (UTC)"] = format_datetime(Hour, "yyyy-MM-dd HH:mm:ss"), Deletes, ["Recovery Related Deletes"] = Recovery, ["Distinct Resources"] = ResCount, ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 10 Resource Types"] = strcat_array(Types, ", "), ["First 20 Resources"] = strcat_array(Res, ", ")
+| extend Severity = case(["Recovery Related Deletes"] > 0 and Deletes >= DestructiveMinDeletes, "Critical", Deletes >= 5 * DestructiveMinDeletes, "Critical", Deletes >= DestructiveMinDeletes, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, Deletes desc
+| project-reorder Severity
+| take 200

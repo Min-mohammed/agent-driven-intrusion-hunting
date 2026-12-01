@@ -1,0 +1,73 @@
+// HUNT: T4-11 Token trace: issued from one address, used from another
+// MITRE ATT&CK: T1550.001, T1528
+// PURPOSE: Token identifiers from suspect sign-ins followed into Azure Resource Manager and Microsoft Graph, comparing the address the token was issued to with the address it was used from.
+// IOC-DRIVEN
+// TABLES: AADServicePrincipalSignInLogs, AADManagedIdentitySignInLogs, SigninLogs, AzureActivity, MicrosoftGraphActivityLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectAppIds = _arr(_i.app);
+let SuspectAccounts = _arr(_i.acct);
+let SuspectTokenIds = _arr(_i.tok);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let HasIPs = array_length(SuspectIPs) > 0;
+let HasAppIds = array_length(SuspectAppIds) > 0;
+let HasAccounts = array_length(SuspectAccounts) > 0;
+let HasTokens = array_length(SuspectTokenIds) > 0;
+let Tok = materialize(union isfuzzy=true
+    (datatable(IssuedTime:datetime, TokenId:string, Identity:string, IssuedFromIp:string, Resource:string, Kind:string)[]),
+    (
+    AADServicePrincipalSignInLogs
+    | where TimeGenerated between (_s .. _e)
+    | where ResultType == "0"
+    | where isnotempty(UniqueTokenIdentifier)
+    | where (HasIPs and (tolower(IPAddress) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(IPAddress, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(IPAddress, SuspectV6), false))))) or (HasAppIds and (tolower(AppId) in (SuspectAppIds) or tolower(ServicePrincipalId) in (SuspectAppIds))) or (HasTokens and UniqueTokenIdentifier in (SuspectTokenIds))
+    | project IssuedTime = TimeGenerated, TokenId = tostring(UniqueTokenIdentifier), Identity = strcat(ServicePrincipalName, " (", AppId, ")"), IssuedFromIp = tostring(IPAddress), Resource = tostring(ResourceDisplayName), Kind = "Service principal"
+    ),
+    (
+    AADManagedIdentitySignInLogs
+    | where TimeGenerated between (_s .. _e)
+    | where ResultType == "0"
+    | where isnotempty(UniqueTokenIdentifier)
+    | where (HasIPs and (tolower(IPAddress) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(IPAddress, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(IPAddress, SuspectV6), false))))) or (HasAppIds and (tolower(AppId) in (SuspectAppIds) or tolower(ServicePrincipalId) in (SuspectAppIds))) or (HasTokens and UniqueTokenIdentifier in (SuspectTokenIds))
+    | project IssuedTime = TimeGenerated, TokenId = tostring(UniqueTokenIdentifier), Identity = strcat(ServicePrincipalName, " (", AppId, ")"), IssuedFromIp = tostring(IPAddress), Resource = tostring(ResourceDisplayName), Kind = "Managed identity"
+    ),
+    (
+    SigninLogs
+    | where TimeGenerated between (_s .. _e)
+    | where ResultType == "0"
+    | where isnotempty(UniqueTokenIdentifier)
+    | where (HasIPs and (tolower(IPAddress) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(IPAddress, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(IPAddress, SuspectV6), false))))) or (HasAccounts and tolower(UserPrincipalName) in (SuspectAccounts)) or (HasTokens and UniqueTokenIdentifier in (SuspectTokenIds))
+    | project IssuedTime = TimeGenerated, TokenId = tostring(UniqueTokenIdentifier), Identity = tostring(UserPrincipalName), IssuedFromIp = tostring(IPAddress), Resource = tostring(ResourceDisplayName), Kind = "User"
+    ));
+let TokIds = toscalar(Tok | summarize make_set(TokenId, 10000));
+let TokenUse = union isfuzzy=true
+    (datatable(TokenId:string, UsedAt:string, UsedFromIp:string, FirstUse:datetime, LastUse:datetime, Uses:long)[]),
+    (
+    AzureActivity
+    | where TimeGenerated between (_s .. _e)
+    | where Claims has_any (TokIds)
+    | extend TokenId = tostring(parse_json(Claims).uti)
+    | summarize FirstUse = min(TimeGenerated), LastUse = max(TimeGenerated), Uses = dcount(CorrelationId) by TokenId, UsedFromIp = tostring(CallerIpAddress)
+    | project TokenId, UsedAt = "Azure Resource Manager", UsedFromIp, FirstUse, LastUse, Uses = tolong(Uses)
+    ),
+    (
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated between (_s .. _e)
+    | where SignInActivityId in (TokIds)
+    | summarize FirstUse = min(TimeGenerated), LastUse = max(TimeGenerated), Uses = count() by TokenId = tostring(SignInActivityId), UsedFromIp = tostring(IPAddress)
+    | project TokenId, UsedAt = "Microsoft Graph", UsedFromIp, FirstUse, LastUse, Uses = tolong(Uses)
+    );
+Tok
+| join kind=leftouter TokenUse on TokenId
+| extend AddressDiffers = isnotempty(UsedFromIp) and UsedFromIp != IssuedFromIp
+| project ["Issued (UTC)"] = format_datetime(IssuedTime, "yyyy-MM-dd HH:mm:ss"), Kind, Identity, ["Token ID"] = TokenId, ["Token For"] = Resource, ["Issued From IP"] = IssuedFromIp, ["Used At"] = coalesce(UsedAt, "No use found in AzureActivity or Graph activity logs"), ["Used From IP"] = UsedFromIp, ["Address Differs"] = AddressDiffers, Uses, ["First Use (UTC)"] = format_datetime(FirstUse, "yyyy-MM-dd HH:mm:ss"), ["Last Use (UTC)"] = format_datetime(LastUse, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastUse > ContainmentTime, "Yes", "No")
+| extend Severity = iff(["Address Differs"] == true, "High", "Low")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Address Differs"] desc, ["Issued (UTC)"] asc
+| project-reorder Severity
+| extend ["Address Differs"] = iff(["Address Differs"] == true, "Yes", "No")
+| take 200

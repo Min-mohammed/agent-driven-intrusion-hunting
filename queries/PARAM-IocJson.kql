@@ -1,0 +1,26 @@
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _defang = (s:string) { replace_regex(replace_regex(replace_regex(s, @"\[\.\]|\(\.\)|\[dot\]|\(dot\)", "."), @"\[:\]", ":"), @"(?i)\bhxxp", "http") };
+let _tok = (s:string) { _arr(extract_all(@"([^,;|\s""]+)", s)) };
+let _list = (s:string) { _arr(extract_all(@"([^,;|\r\n\t"" ](?:[^,;|\r\n\t""]*[^,;|\r\n\t"" ])?)", s)) };
+let _wl = toscalar(union isfuzzy=true
+    (Watchlist | where "{IocWatchlist:escapejson}" != "" and WatchlistAlias =~ "{IocWatchlist:escapejson}" and _DTItemType == "watchlist-item"
+     | summarize arg_max(_DTTimestamp, _DTItemStatus, SearchKey) by _DTItemId | where _DTItemStatus != "Delete" | project SearchKey),
+    (print SearchKey = "" | where false)
+    | summarize strcat_array(make_set(SearchKey, 2000), "\n"));
+let _wlText = tolower(_defang(coalesce(_wl, "")));
+let _ipRaw = replace_regex(strcat(" ", strcat(tolower(_defang("{SuspectIPs:escapejson}")), " ", _wlText), " "), @"[\s,;|\[\]]+", "  ");
+let v4 = _arr(extract_all(@"(?:^|[^0-9.])((?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){3}(?:/(?:3[0-2]|[12]?[0-9]))?)(?:$|[^0-9./])", _ipRaw));
+let v6 = _arr(extract_all(@"\s((?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?)(?:/(?:12[0-8]|1[01][0-9]|[1-9]?[0-9]))?)\s", _ipRaw));
+let wlGuid = _arr(extract_all(@"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", _wlText));
+let wlMail = _arr(extract_all(@"([a-z0-9._%+'-]+@[a-z0-9.-]+)", _wlText));
+let wlSha = _arr(extract_all(@"([0-9a-f]{64})", _wlText));
+let _apps = set_union(_tok(tolower("{SuspectAppIds:escapejson}")), wlGuid);
+let _accts = set_union(_tok(tolower("{SuspectAccounts:escapejson}")), wlGuid, wlMail);
+let _shas = set_union(_arr(extract_all(@"([0-9a-f]{64})", tolower("{SuspectFileHashes:escapejson}"))), wlSha);
+print v = tostring(bag_pack(
+    "ip", set_union(v4, v6), "v4", v4, "v6", v6, "app", _apps, "acct", _accts,
+    "ua", _list("{SuspectUserAgents:escapejson}"),
+    "tok", _tok("{SuspectTokenIds:escapejson}"),
+    "sha", _shas,
+    "ids", set_union(_apps, _accts),
+    "n", array_length(v4) + array_length(v6) + array_length(_apps) + array_length(_accts)))

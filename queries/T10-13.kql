@@ -1,0 +1,53 @@
+// HUNT: T10-13 AI agent CLI or wrapper spawning security and attack tools
+// MITRE ATT&CK: T1059, T1046, T1110
+// PURPOSE: Hosts where an AI coding or agent CLI (by parent, grandparent, shell-snapshot launcher or command-line PID correlation) started security scanners, credential attack tools or exploit frameworks, with auto-approve flags shown as context.
+// FINGERPRINT
+// TABLES: DeviceProcessEvents
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let OffensiveToolNames = _lst(tolower("{OffensiveToolNames:escapejson}"));
+let AgentCliBinaries = _lst(tolower("{AgentCliBinaries:escapejson}"));
+let OffensiveFrameworkProcessMarkers = _lst("{OffensiveFrameworkProcessMarkers:escapejson}");
+let Tools = materialize(union isfuzzy=true
+    (datatable(TimeGenerated:datetime, DeviceId:string, DeviceName:string, AccountName:string, FileName:string, ProcessCommandLine:string, ProcessId:long, InitiatingProcessId:long, InitiatingProcessParentId:long, InitiatingProcessFileName:string, InitiatingProcessParentFileName:string, InitiatingProcessCommandLine:string)[]),
+    (
+    DeviceProcessEvents
+    | where TimeGenerated between (_s .. _e)
+    | where replace_string(tolower(FileName), ".exe", "") in (OffensiveToolNames) or ProcessCommandLine has_any ("impacket-", "ysoserial", "jwt_tool", "PayloadsAllTheThings", "/home/kali/pocs/", "sqlmap", "nikto", "wpscan", "netexec", "nxc", "crackmapexec", "bloodyad", "coercer", "evil-winrm", "msfconsole", "dirsearch", "enum4linux-ng", "pwncat", "responder")
+    | project TimeGenerated, DeviceId = tostring(DeviceId), DeviceName = tostring(DeviceName), AccountName = tostring(AccountName), FileName = tostring(FileName), ProcessCommandLine = tostring(ProcessCommandLine), ProcessId = tolong(ProcessId), InitiatingProcessId = tolong(InitiatingProcessId), InitiatingProcessParentId = tolong(InitiatingProcessParentId), InitiatingProcessFileName = tostring(InitiatingProcessFileName), InitiatingProcessParentFileName = tostring(InitiatingProcessParentFileName), InitiatingProcessCommandLine = tostring(InitiatingProcessCommandLine)
+    )
+| extend Tool = replace_string(tolower(FileName), ".exe", "")
+| extend ScriptName = iff(FileName matches regex @"(?i)^(python|ruby|perl)", tolower(tostring(extract(@"(?i)/(sqlmap|nikto|wpscan|netexec|nxc|crackmapexec|bloodyad|coercer|evil-winrm|msfconsole|dirsearch|enum4linux-ng|pwncat|pwncat-cs|responder)(\s|$)|[/\\ ]((sqlmap|bloodyad|dirsearch|enum4linux-ng)\.py|nikto\.pl)|(^|[/\\ ])(coercer[/\\]coercer|responder[/\\]responder)\.py", 0, ProcessCommandLine))), "")
+| where Tool in (OffensiveToolNames) or isnotempty(ScriptName) or ProcessCommandLine has_any ("impacket-", "ysoserial", "jwt_tool", "PayloadsAllTheThings", "/home/kali/pocs/")
+| extend Tool = iff(isnotempty(ScriptName), trim(@"[/\\\s]+", ScriptName), Tool));
+let ToolDevices = Tools | distinct DeviceId;
+let ByTree = Tools
+| extend ParentBin = replace_string(tolower(InitiatingProcessFileName), ".exe", ""), GrandBin = replace_string(tolower(InitiatingProcessParentFileName), ".exe", "")
+| extend Via = case(InitiatingProcessCommandLine has "shell-snapshots" or InitiatingProcessCommandLine has "CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT", "Agent shell launcher is parent", ParentBin in (AgentCliBinaries), strcat(ParentBin, " is parent"), GrandBin in (AgentCliBinaries), strcat(GrandBin, " is grandparent"), "")
+| where isnotempty(Via)
+| project DeviceName, AccountName, TimeGenerated, Tool, ProcessCommandLine, Via, AgentCmd = InitiatingProcessCommandLine;
+let Agents = union isfuzzy=true
+    (datatable(DeviceId:string, AgentPid:long, AgentTime:datetime, AgentCmd:string)[]),
+    (
+    DeviceProcessEvents
+    | where TimeGenerated between (_s .. _e)
+    | where tostring(DeviceId) in (ToolDevices)
+    | where ProcessCommandLine has_any ("claude", "codex", "qwen", "kimi", "opencode", "hermes") or ProcessCommandLine has_any (OffensiveFrameworkProcessMarkers)
+    | where ProcessCommandLine matches regex @"(?i)(@anthropic-ai[/\\]claude-code|@qwen-code[/\\]|@openai[/\\]codex|kimi[-_]cli|opencode-ai|(^""?|[/\\])(claude|codex|qwen|kimi|opencode|hermes)(\.exe|\.cmd|\.js)?""?(\s|$))" or ProcessCommandLine has_any (OffensiveFrameworkProcessMarkers)
+    | project DeviceId = tostring(DeviceId), AgentPid = tolong(ProcessId), AgentTime = TimeGenerated, AgentCmd = tostring(ProcessCommandLine)
+    );
+let ByPid = Tools
+| join kind=inner Agents on DeviceId
+| where TimeGenerated >= AgentTime and (InitiatingProcessParentId == AgentPid or InitiatingProcessId == AgentPid)
+| summarize arg_max(AgentTime, AgentCmd) by DeviceId, DeviceName, AccountName, TimeGenerated, Tool, ProcessCommandLine, ProcessId
+| project DeviceName, AccountName, TimeGenerated, Tool, ProcessCommandLine, Via = "Agent process matched by command line", AgentCmd;
+union ByTree, ByPid
+| summarize Tools = make_set(Tool, 20), Cmds = make_set(substring(ProcessCommandLine, 0, 200), 12), Via = make_set(Via, 5), AgentCmds = make_set(substring(AgentCmd, 0, 240), 5), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Host = DeviceName, Account = AccountName
+| extend AutoApprove = iff(tostring(AgentCmds) matches regex @"(--dangerously-skip-permissions|--dangerously-bypass-approvals-and-sandbox|\s--yolo\b|\s--auto-approve\b|--approval-mode[\s=]+yolo)", "Yes", "No")
+| project Host, Account, ["Distinct Security Tools"] = array_length(Tools), ["Auto-Approve Flag Seen"] = AutoApprove, ["Tools Run"] = strcat_array(Tools, ", "), ["Matched Via"] = strcat_array(Via, ", "), ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 5 Agent Commands"] = strcat_array(AgentCmds, " || "), ["First 12 Tool Commands"] = strcat_array(Cmds, " || ")
+| extend Severity = case(["Distinct Security Tools"] >= 3 or ["Auto-Approve Flag Seen"] == "Yes", "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Distinct Security Tools"] desc
+| project-reorder Severity
+| take 100

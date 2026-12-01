@@ -1,0 +1,62 @@
+// HUNT: T3-04 Key Vault read bursts per identity and address
+// MITRE ATT&CK: T1555.006, T1552
+// PURPOSE: Identities that read or listed many secrets, keys or certificates within 15 minutes, with the object names taken from the request URI.
+// FINGERPRINT
+// TABLES: AzureDiagnostics, AZKVAuditLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectAppIds = _arr(_i.app);
+let SuspectAccounts = _arr(_i.acct);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let HasIPs = array_length(SuspectIPs) > 0;
+let HasAppIds = array_length(SuspectAppIds) > 0;
+let HasAccounts = array_length(SuspectAccounts) > 0;
+let KvBurstReads = coalesce(toint("{KvBurstReads}"), 20);
+let KvBurstVaults = coalesce(toint("{KvBurstVaults}"), 1);
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, kOp:string, kIp:string, kApp:string, kOid:string, kUpn:string, kStatus:string, kSig:string, kUri:string, kVault:string, kRid:string)[]),
+    (
+    AzureDiagnostics
+    | where TimeGenerated between (_s .. _e)
+    | where ResourceProvider =~ "MICROSOFT.KEYVAULT"
+    | extend kOp = OperationName, kIp = CallerIPAddress, kApp = tostring(column_ifexists("identity_claim_appid_g", "")), kOid = coalesce(tostring(column_ifexists("identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g", "")), tostring(column_ifexists("identity_claim_oid_g", ""))), kUpn = coalesce(tostring(column_ifexists("identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s", "")), tostring(column_ifexists("identity_claim_upn_s", ""))), kStatus = tostring(column_ifexists("httpStatusCode_d", "")), kSig = ResultSignature, kUri = tostring(column_ifexists("requestUri_s", "")), kVault = Resource, kRid = _ResourceId
+    | where kOp in ("SecretGet", "SecretList", "SecretListVersions", "SecretBackup", "KeyGet", "KeyList", "KeyBackup", "KeyUnwrap", "KeyDecrypt", "CertificateGet", "CertificateList", "CertificateBackup")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(kIp))
+    | where array_length(ExIds) == 0 or not(tolower(kApp) in (ExIds) or tolower(kOid) in (ExIds) or tolower(kUpn) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(kIp) or (array_length(IocIds) > 0 and (tolower(kApp) in (IocIds) or tolower(kOid) in (IocIds) or tolower(kUpn) in (IocIds)))
+    | project TimeGenerated, kOp, kIp, kApp, kOid, kUpn, kStatus, kSig, kUri, kVault, kRid
+    ),
+    (
+    AZKVAuditLogs
+    | where TimeGenerated between (_s .. _e)
+    | extend kOp = OperationName, kIp = CallerIpAddress, kApp = tostring(Identity.claim.appid), kOid = coalesce(tostring(Identity.claim["http://schemas.microsoft.com/identity/claims/objectidentifier"]), tostring(Identity.claim.oid)), kUpn = tostring(Identity.claim["http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn"]), kStatus = tostring(HttpStatusCode), kSig = ResultSignature, kUri = RequestUri, kVault = tostring(split(_ResourceId, "/")[8]), kRid = _ResourceId
+    | where kOp in ("SecretGet", "SecretList", "SecretListVersions", "SecretBackup", "KeyGet", "KeyList", "KeyBackup", "KeyUnwrap", "KeyDecrypt", "CertificateGet", "CertificateList", "CertificateBackup")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(kIp))
+    | where array_length(ExIds) == 0 or not(tolower(kApp) in (ExIds) or tolower(kOid) in (ExIds) or tolower(kUpn) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(kIp) or (array_length(IocIds) > 0 and (tolower(kApp) in (IocIds) or tolower(kOid) in (IocIds) or tolower(kUpn) in (IocIds)))
+    | project TimeGenerated, kOp, kIp, kApp, kOid, kUpn, kStatus, kSig, kUri, kVault, kRid
+    )
+| project TimeGenerated, Vault = toupper(tostring(kVault)), VaultId = tolower(tostring(kRid)), Operation = tostring(kOp), CallerIp = tostring(kIp), AppId = tolower(tostring(kApp)), ObjectId = tolower(tostring(kOid)), Upn = tolower(tostring(kUpn)), Status = toint(todouble(kStatus)), ResultSig = tostring(kSig), RequestUri = tostring(kUri)
+| extend Identity = coalesce(Upn, AppId, ObjectId), ObjName = tostring(extract(@"/(secrets|keys|certificates)/([^/?]+)", 2, RequestUri))
+| summarize Reads = countif(Status between (200 .. 299)), Denied = countif(Status in (401, 403)), Vaults = dcount(Vault), Objects = dcount(ObjName), Ops = make_set(Operation, 12), VaultSet = make_set(Vault, 20), ObjectNames = make_set(ObjName, 50) by Identity, AppId, CallerIp, Window = bin(TimeGenerated, 15m)
+| where Reads >= KvBurstReads and Vaults >= KvBurstVaults
+| extend Suspect = (HasIPs and (CallerIp in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(CallerIp, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(CallerIp, SuspectV6), false))))) or (HasAppIds and AppId in (SuspectAppIds)) or (HasAccounts and Identity in (SuspectAccounts))
+| project ["Window Start (UTC)"] = format_datetime(Window, "yyyy-MM-dd HH:mm:ss"), Identity, ["App ID"] = AppId, ["Caller IP"] = CallerIp, ["Successful Reads"] = Reads, Denied, ["Distinct Vaults"] = Vaults, ["Distinct Objects"] = Objects, ["Matches Suspect List"] = Suspect, ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", Window > ContainmentTime, "Yes", "No"), Operations = strcat_array(Ops, ", "), ["First 20 Vaults"] = strcat_array(VaultSet, ", "), ["First 50 Object Names"] = strcat_array(ObjectNames, ", ")
+| extend Severity = case(["Matches Suspect List"] == true, "Critical", ["Distinct Vaults"] >= 3 or Denied > 0, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Successful Reads"] desc
+| project-reorder Severity
+| extend ["Matches Suspect List"] = iff(["Matches Suspect List"] == true, "Yes", "No")
+| take 100

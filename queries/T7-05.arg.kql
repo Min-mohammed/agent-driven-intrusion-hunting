@@ -1,0 +1,8 @@
+resources
+| where type =~ 'microsoft.storage/storageaccounts'
+| extend ct = todatetime('{ContainmentTime}'), k1 = todatetime(properties.keyCreationTime.key1), k2 = todatetime(properties.keyCreationTime.key2)
+| extend sharedKey = iff(isnull(properties.allowSharedKeyAccess) or tobool(properties.allowSharedKeyAccess) == true, 'Enabled', 'Disabled')
+| extend rotated = case(isnull(ct), 'Containment time not set', isnull(k1) or isnull(k2), 'Key creation time not available', k1 > ct and k2 > ct, 'Yes: both keys created after containment', 'No: at least one key predates containment')
+| project ['Storage Account'] = name, ['Resource Group'] = resourceGroup, ['Subscription ID'] = subscriptionId, ['Shared Key Access'] = sharedKey, ['Both Keys Rotated After Containment'] = rotated, ['Key1 Created (UTC)'] = k1, ['Key2 Created (UTC)'] = k2, ['Public Network Access'] = tostring(properties.publicNetworkAccess), ['Default Network Action'] = tostring(properties.networkAcls.defaultAction), ['Blob Public Access Allowed'] = tostring(properties.allowBlobPublicAccess), ['Minimum TLS'] = tostring(properties.minimumTlsVersion), ['Resource ID'] = id
+| order by ['Shared Key Access'] desc, ['Storage Account'] asc
+| limit 1000

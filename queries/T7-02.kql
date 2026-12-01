@@ -1,0 +1,31 @@
+// HUNT: T7-02 Containment actions observed
+// MITRE ATT&CK: T1531, T1098
+// PURPOSE: Credential removals, service principal and account disables and deletes, password resets, session revocations, role removals and key regenerations seen in the logs, with their time.
+// COVERAGE
+// TABLES: AuditLogs, AzureActivity
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Plane:string, Action:string, Actor:string, Target:string, Detail:string)[]),
+    (
+    AuditLogs
+    | where TimeGenerated between (_s .. _e)
+    | where OperationName has_any ("Remove service principal credentials", "Certificates and secrets management", "Remove service principal", "Hard delete service principal", "Delete application", "Disable account", "Reset password", "Remove member from role", "Remove eligible member from role", "Remove app role assignment", "Remove delegated permission grant", "Remove owner from", "StsRefreshTokenValidFrom", "Update service principal")
+    | where Result =~ "success"
+    | extend Blob = tostring(TargetResources)
+    | extend NewKeys = array_length(coalesce(extract_all(@"KeyIdentifier=([0-9a-fA-F-]+)", tostring(TargetResources[0].modifiedProperties[0].newValue)), dynamic([]))), OldKeys = array_length(coalesce(extract_all(@"KeyIdentifier=([0-9a-fA-F-]+)", tostring(TargetResources[0].modifiedProperties[0].oldValue)), dynamic([])))
+    | extend Action = case(OperationName has "Remove service principal credentials", "Service principal credential removed", OperationName has "Certificates and secrets" and OldKeys > NewKeys, "Application credential removed", OperationName has "Certificates and secrets", "", OperationName has "Update service principal" and Blob has "AccountEnabled" and Blob has "false", "Service principal disabled", OperationName has "Update service principal", "", OperationName has "Remove service principal" or OperationName has "Hard delete service principal", "Service principal deleted", OperationName has "Delete application", "Application deleted", OperationName has "Disable account", "User account disabled", OperationName has "Reset password", "Password reset", OperationName has "StsRefreshTokenValidFrom", "Sessions revoked", OperationName has "from role", "Directory role assignment removed", OperationName has "app role assignment", "App role assignment removed", OperationName has "permission grant", "Delegated permission grant removed", "Owner removed")
+    | where isnotempty(Action)
+    | project TimeGenerated, Plane = "Entra ID", Action, Actor = tostring(coalesce(InitiatedBy.user.userPrincipalName, InitiatedBy.app.displayName)), Target = tostring(coalesce(TargetResources[0].userPrincipalName, TargetResources[0].displayName)), Detail = tostring(OperationName)
+    ),
+    (
+    AzureActivity
+    | where TimeGenerated between (_s .. _e)
+    | where OperationNameValue has_any ("regenerateKey", "regenerateAccessKey", "roleAssignments/delete", "accessPolicies/write", "newpassword/action", "rotateClusterCertificates/action", "revokeUserDelegationKeys/action", "resetAADProfile/action", "revokeAccess/action")
+    | where ActivityStatusValue in~ ("Success", "Succeeded")
+    | project TimeGenerated, Plane = "Azure", Action = case(OperationNameValue has_any ("regenerateKey", "regenerateAccessKey"), strcat("Key regenerated ", tostring(extract(@"keyName\W+(\w+)", 1, Properties))), OperationNameValue has "roleAssignments/delete", "Azure role assignment removed", OperationNameValue has "accessPolicies/write", "Key Vault access policy written (removal cannot be confirmed without the request body)", OperationNameValue has "newpassword", "Publishing credentials reset", OperationNameValue has "rotateClusterCertificates", "AKS certificates rotated", OperationNameValue has "revokeUserDelegationKeys", "Storage user delegation keys revoked", OperationNameValue has "revokeAccess", "Disk or snapshot export access revoked", "AKS directory profile reset"), Actor = tostring(Caller), Target = tostring(_ResourceId), Detail = tostring(OperationNameValue)
+    )
+| project ["Action (UTC)"] = format_datetime(TimeGenerated, "yyyy-MM-dd HH:mm:ss"), Plane, Action, Target, ["Performed By"] = Actor, ["Relative To Containment Time"] = case(isnull(ContainmentTime), "Containment time not set", TimeGenerated <= ContainmentTime, "Before or at containment time", "After containment time"), Operation = Detail
+| sort by ["Action (UTC)"] asc
+| take 500

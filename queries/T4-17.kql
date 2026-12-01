@@ -1,0 +1,53 @@
+// HUNT: T4-17 Credential added to an application and then used
+// MITRE ATT&CK: T1098.001, T1078.004
+// PURPOSE: Secrets and certificates added in the hunt window, joined to the first successful sign-in that used each one.
+// FINGERPRINT
+// TABLES: AuditLogs, AADServicePrincipalSignInLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let CredFirstUseMinutes = coalesce(toint("{CredFirstUseMinutes}"), 60);
+let Adds = union isfuzzy=true
+    (datatable(AddTime:datetime, KeyId:string, AddedBy:string, AddedFromIp:string, AddOperation:string, Target:string)[]),
+    (
+    AuditLogs
+    | where TimeGenerated between (_s .. _e)
+    | where OperationName has "Add service principal credentials" or OperationName has "Certificates and secrets management"
+    | where Result =~ "success"
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(tostring(InitiatedBy.user.ipAddress)))
+    | extend Actor = tostring(coalesce(InitiatedBy.user.userPrincipalName, InitiatedBy.app.displayName)), ActorIp = tostring(InitiatedBy.user.ipAddress), Target = tostring(TargetResources[0].displayName)
+    | where Actor != "Managed Service Identity"
+    | mv-expand Prop = TargetResources[0].modifiedProperties
+    | where tostring(Prop.displayName) == "KeyDescription"
+    | extend NewKeys = coalesce(extract_all(@"KeyIdentifier=([0-9a-fA-F-]+)", tostring(Prop.newValue)), dynamic([])), OldKeys = coalesce(extract_all(@"KeyIdentifier=([0-9a-fA-F-]+)", tostring(Prop.oldValue)), dynamic([]))
+    | extend Added = set_difference(NewKeys, OldKeys)
+    | mv-expand AddedKey = Added to typeof(string)
+    | project AddTime = TimeGenerated, KeyId = tolower(AddedKey), AddedBy = Actor, AddedFromIp = ActorIp, AddOperation = tostring(OperationName), Target
+    | summarize arg_min(AddTime, AddedBy, AddedFromIp, AddOperation, Target) by KeyId
+    );
+let Used = union isfuzzy=true
+    (datatable(KeyId:string, AppId:string, Name:string, FirstUse:datetime, SignIns:long, IPs:dynamic, Resources:dynamic)[]),
+    (
+    AADServicePrincipalSignInLogs
+    | where TimeGenerated between (_s .. _e)
+    | where ResultType == "0"
+    | where isnotempty(ServicePrincipalCredentialKeyId)
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+    | where array_length(ExIds) == 0 or not(tolower(AppId) in (ExIds) or tolower(ServicePrincipalId) in (ExIds))
+    | summarize FirstUse = min(TimeGenerated), SignIns = count(), IPs = make_set(IPAddress, 100), Resources = make_set(ResourceDisplayName, 10) by KeyId = tolower(tostring(ServicePrincipalCredentialKeyId)), AppId = tolower(tostring(AppId)), Name = tostring(ServicePrincipalName)
+    );
+Adds
+| join kind=inner Used on KeyId
+| where FirstUse >= AddTime
+| extend Minutes = tolong((FirstUse - AddTime) / 1m), SameAddress = isnotempty(AddedFromIp) and set_has_element(IPs, AddedFromIp)
+| project Application = Name, ["App ID"] = AppId, ["Credential Key ID"] = KeyId, ["Added By"] = AddedBy, ["Added From IP"] = AddedFromIp, ["Credential Added (UTC)"] = format_datetime(AddTime, "yyyy-MM-dd HH:mm:ss"), ["First Use (UTC)"] = format_datetime(FirstUse, "yyyy-MM-dd HH:mm:ss"), ["Minutes From Add To First Use"] = Minutes, ["Used From The Adding Address"] = case(isempty(AddedFromIp), "Unknown", SameAddress, "Yes", "No"), Successful = SignIns, ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", FirstUse > ContainmentTime, "Yes", "No"), ["First 10 Sign-in Addresses"] = strcat_array(array_slice(IPs, 0, 9), ", "), ["First 10 Resources"] = strcat_array(Resources, ", "), Operation = AddOperation
+| extend Severity = case(["Minutes From Add To First Use"] <= CredFirstUseMinutes and ["Used From The Adding Address"] == "No", "High", ["Minutes From Add To First Use"] <= CredFirstUseMinutes, "Medium", "Low")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Minutes From Add To First Use"] asc
+| project-reorder Severity
+| take 100

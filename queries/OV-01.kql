@@ -1,0 +1,231 @@
+// HUNT: OV-01 Source address triage score across web, sign-in, Key Vault, Azure, Microsoft Graph and storage logs
+// MITRE ATT&CK: T1190, T1078.004, T1552, T1580, T1087.004, T1530
+// PURPOSE: One row per source address that scored on a fingerprint signal in any plane, with a score, the planes it was seen in and every reason for the score.
+// MIXED
+// TABLES: AzureDiagnostics, AGWAccessLogs, AppServiceHTTPLogs, W3CIISLog, CommonSecurityLog, AADServicePrincipalSignInLogs, SigninLogs, AZKVAuditLogs, AzureActivity, MicrosoftGraphActivityLogs, StorageBlobLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocUA = _arr(_i.ua);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let ExposedHosts = _lst(tolower("{ExposedHosts:escapejson}"));
+let ConfigFileNames = _lst("{ConfigFileNames:escapejson}");
+let CommandMarkers = _lst("{CommandMarkers:escapejson}");
+let ToolUserAgentMarkers = _lst("{ToolUserAgentMarkers:escapejson}");
+let ProbeNameMarkers = _lst("{ProbeNameMarkers:escapejson}");
+let WafProducts = _lst("{WafProducts:escapejson}");
+let ReportedInfraIPs = _lst(tolower("{ReportedInfraIPs:escapejson}"));
+let HasIPs = array_length(SuspectIPs) > 0;
+let HasHosts = array_length(ExposedHosts) > 0;
+let ConfigHarvestMinHosts = coalesce(toint("{ConfigHarvestMinHosts}"), 2);
+let DeniedRatioPct = coalesce(toint("{DeniedRatioPct}"), 20);
+let KvBurstReads = coalesce(toint("{KvBurstReads}"), 20);
+let SpraySpMinApps = coalesce(toint("{SpraySpMinApps}"), 3);
+let GraphBurstMinPaths = coalesce(toint("{GraphBurstMinPaths}"), 15);
+let SprayMinFailures = coalesce(toint("{SprayMinFailures}"), 50);
+let SprayMinUsers = coalesce(toint("{SprayMinUsers}"), 10);
+let ArmBurstMinOps = coalesce(toint("{ArmBurstMinOps}"), 10);
+let StorageBurstOps = coalesce(toint("{StorageBurstOps}"), 100);
+let KvDeniedMin = coalesce(toint("{KvDeniedMin}"), 10);
+union
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, rSrc:string, rIp:string, rSock:string, rHost:string, rUrl:string, rQuery:string, rMethod:string, rStatus:string, rBytes:string, rUA:string, rSite:string)[]),
+        (
+        AzureDiagnostics
+        | where TimeGenerated between (_s .. _e)
+        | where Category in~ ("FrontDoorAccessLog", "FrontdoorAccessLog")
+        | extend rSrc = "Front Door access log", rIp = coalesce(tostring(column_ifexists("clientIp_s", "")), tostring(column_ifexists("clientIP_s", ""))), rSock = coalesce(tostring(column_ifexists("socketIp_s", "")), tostring(column_ifexists("socketIP_s", ""))), rHost = coalesce(tostring(column_ifexists("hostName_s", "")), tostring(column_ifexists("host_s", ""))), rUrl = tostring(column_ifexists("requestUri_s", "")), rQuery = "", rMethod = tostring(column_ifexists("httpMethod_s", "")), rStatus = coalesce(tostring(column_ifexists("httpStatusCode_s", "")), tostring(column_ifexists("httpStatusCode_d", ""))), rBytes = coalesce(tostring(column_ifexists("responseBytes_s", "")), tostring(column_ifexists("responseBytes_d", ""))), rUA = tostring(column_ifexists("userAgent_s", "")), rSite = Resource
+        | where rUrl has_any (ConfigFileNames) or rUA has_any (ToolUserAgentMarkers) or rUrl has_any (ProbeNameMarkers) or (isnotempty("{ProbeNamePrefix}") and rUrl hasprefix "{ProbeNamePrefix}") or rQuery has_any (CommandMarkers)
+        | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+        ),
+        (
+        AzureDiagnostics
+        | where TimeGenerated between (_s .. _e)
+        | where Category =~ "ApplicationGatewayAccessLog"
+        | extend rSrc = "Application Gateway access log (AzureDiagnostics)", rIp = coalesce(tostring(column_ifexists("clientIP_s", "")), tostring(column_ifexists("clientIp_s", ""))), rSock = "", rHost = coalesce(tostring(column_ifexists("originalHost_s", "")), tostring(column_ifexists("host_s", ""))), rUrl = tostring(column_ifexists("requestUri_s", "")), rQuery = coalesce(tostring(extract(@"\?(.*)$", 1, tostring(column_ifexists("originalRequestUriWithArgs_s", "")))), tostring(column_ifexists("requestQuery_s", ""))), rMethod = tostring(column_ifexists("httpMethod_s", "")), rStatus = tostring(column_ifexists("httpStatus_d", "")), rBytes = tostring(column_ifexists("sentBytes_d", "")), rUA = tostring(column_ifexists("userAgent_s", "")), rSite = Resource
+        | where rUrl has_any (ConfigFileNames) or rUA has_any (ToolUserAgentMarkers) or rUrl has_any (ProbeNameMarkers) or (isnotempty("{ProbeNamePrefix}") and rUrl hasprefix "{ProbeNamePrefix}") or rQuery has_any (CommandMarkers)
+        | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+        ),
+        (
+        AGWAccessLogs
+        | where TimeGenerated between (_s .. _e)
+        | extend rSrc = "Application Gateway access log (AGWAccessLogs)", rIp = ClientIp, rSock = "", rHost = coalesce(OriginalHost, Host), rUrl = RequestUri, rQuery = coalesce(tostring(extract(@"\?(.*)$", 1, OriginalRequestUriWithArgs)), RequestQuery), rMethod = HttpMethod, rStatus = tostring(HttpStatus), rBytes = tostring(SentBytes), rUA = UserAgent, rSite = _ResourceId
+        | where rUrl has_any (ConfigFileNames) or rUA has_any (ToolUserAgentMarkers) or rUrl has_any (ProbeNameMarkers) or (isnotempty("{ProbeNamePrefix}") and rUrl hasprefix "{ProbeNamePrefix}") or rQuery has_any (CommandMarkers)
+        | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+        ),
+        (
+        AppServiceHTTPLogs
+        | where TimeGenerated between (_s .. _e)
+        | extend rSrc = "App Service HTTP log", rIp = CIp, rSock = "", rHost = CsHost, rUrl = CsUriStem, rQuery = CsUriQuery, rMethod = CsMethod, rStatus = tostring(ScStatus), rBytes = tostring(ScBytes), rUA = UserAgent, rSite = _ResourceId
+        | where rUrl has_any (ConfigFileNames) or rUA has_any (ToolUserAgentMarkers) or rUrl has_any (ProbeNameMarkers) or (isnotempty("{ProbeNamePrefix}") and rUrl hasprefix "{ProbeNamePrefix}") or rQuery has_any (CommandMarkers)
+        | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+        ),
+        (
+        W3CIISLog
+        | where TimeGenerated between (_s .. _e)
+        | extend rSrc = "IIS log", rIp = cIP, rSock = "", rHost = csHost, rUrl = csUriStem, rQuery = csUriQuery, rMethod = csMethod, rStatus = scStatus, rBytes = tostring(scBytes), rUA = csUserAgent, rSite = Computer
+        | where rUrl has_any (ConfigFileNames) or rUA has_any (ToolUserAgentMarkers) or rUrl has_any (ProbeNameMarkers) or (isnotempty("{ProbeNamePrefix}") and rUrl hasprefix "{ProbeNamePrefix}") or rQuery has_any (CommandMarkers)
+        | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+        ),
+        (
+        CommonSecurityLog
+        | where TimeGenerated between (_s .. _e)
+        | where isnotempty(RequestURL)
+        | where DeviceProduct has_any (WafProducts) or DeviceVendor has_any (WafProducts)
+        | extend rSrc = strcat("CEF: ", DeviceVendor, " ", DeviceProduct), rIp = SourceIP, rSock = "", rHost = DestinationHostName, rUrl = RequestURL, rQuery = "", rMethod = RequestMethod, rStatus = EventOutcome, rBytes = tostring(SentBytes), rUA = RequestClientApplication, rSite = Computer
+        | where rUrl has_any (ConfigFileNames) or rUA has_any (ToolUserAgentMarkers) or rUrl has_any (ProbeNameMarkers) or (isnotempty("{ProbeNamePrefix}") and rUrl hasprefix "{ProbeNamePrefix}") or rQuery has_any (CommandMarkers)
+        | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+        )
+    | where not(HasHosts) or tolower(rHost) in (ExposedHosts)
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(iff(isnotempty(rSock), rSock, rIp)))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(iff(isnotempty(rSock), rSock, rIp)) or (array_length(IocUA) > 0 and rUA has_any (IocUA))
+    | extend UriPath = tostring(extract(@"^(?:https?://[^/?]+)?([^?]*)", 1, rUrl)), UriQuery = iff(isnotempty(rQuery), rQuery, tostring(extract(@"\?(.*)$", 1, rUrl)))
+    | project TimeGenerated, LogSource = rSrc, ClientIp = rIp, SocketIp = rSock, SrcIp = iff(isnotempty(rSock), rSock, rIp), Host = tolower(rHost), UriPath, UriQuery, Method = toupper(rMethod), Status = toint(todouble(rStatus)), ResponseBytes = tolong(todouble(rBytes)), UserAgent = rUA, Site = rSite
+    | summarize CfgHosts = dcountif(Host, isnotempty(Host) and UriPath has_any (ConfigFileNames) and Status between (200 .. 299)), Tool = countif(UserAgent has_any (ToolUserAgentMarkers) or UriPath has_any (ProbeNameMarkers) or (isnotempty("{ProbeNamePrefix}") and UriPath hasprefix "{ProbeNamePrefix}")), Cmd = countif(UriQuery has_any (CommandMarkers)), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Entity = SrcIp
+    | extend S = pack_array(bag_pack("t", strcat("configuration files returned by ", CfgHosts, " web hosts"), "p", iff(CfgHosts >= ConfigHarvestMinHosts, 15, 0)), bag_pack("t", "tool user agent or probe name in web requests", "p", iff(Tool > 0, 15, 0)), bag_pack("t", "command terms in request URIs", "p", iff(Cmd > 0, 20, 0)))
+    | mv-expand S
+    | where toint(S.p) > 0
+    | project Entity = tostring(Entity), Plane = "Web", Signal = tostring(S.t), Points = tolong(S.p), FirstSeen, LastSeen
+    ),
+    (
+    union isfuzzy=true
+        (datatable(Entity:string, FailApps:long, OkApps:long, FirstSeen:datetime, LastSeen:datetime)[]),
+        (
+        AADServicePrincipalSignInLogs
+        | where TimeGenerated between (_s .. _e)
+        | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+        | where array_length(ExIds) == 0 or not(tolower(AppId) in (ExIds) or tolower(ServicePrincipalId) in (ExIds))
+        | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IPAddress) or (array_length(IocIds) > 0 and (tolower(AppId) in (IocIds) or tolower(ServicePrincipalId) in (IocIds)))
+        | summarize FailApps = dcountif(AppId, ResultType in ("7000215", "7000222", "700027", "700016", "7000112", "7000218")), OkApps = dcountif(AppId, ResultType == "0"), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Entity = tostring(IPAddress)
+        | where FailApps > 0
+        )
+    | extend S = pack_array(bag_pack("t", strcat("credential failures against ", FailApps, " applications"), "p", iff(FailApps >= SpraySpMinApps, 20, 0)), bag_pack("t", "credential failures and a successful application sign-in from the same address", "p", iff(OkApps > 0, iff(FailApps >= SpraySpMinApps, 20, 10), 0)))
+    | mv-expand S
+    | where toint(S.p) > 0
+    | project Entity = tostring(Entity), Plane = "Workload sign-in", Signal = tostring(S.t), Points = tolong(S.p), FirstSeen, LastSeen
+    ),
+    (
+    union isfuzzy=true
+        (datatable(Entity:string, Fails:long, Users:long, FirstSeen:datetime, LastSeen:datetime)[]),
+        (
+        SigninLogs
+        | where TimeGenerated between (_s .. _e)
+        | where ResultType in ("50126", "50053", "50034", "50055", "50056", "50057")
+        | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+        | where array_length(ExIds) == 0 or not(tolower(UserPrincipalName) in (ExIds) or tolower(UserId) in (ExIds))
+        | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IPAddress) or (array_length(IocIds) > 0 and (tolower(UserPrincipalName) in (IocIds) or tolower(UserId) in (IocIds)))
+        | summarize Fails = count(), Users = dcount(UserPrincipalName), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Entity = tostring(IPAddress)
+        )
+    | extend S = pack_array(bag_pack("t", strcat(Fails, " failed sign-ins against ", Users, " accounts"), "p", iff(Fails >= SprayMinFailures and Users >= SprayMinUsers, 20, 0)))
+    | mv-expand S
+    | where toint(S.p) > 0
+    | project Entity = tostring(Entity), Plane = "User sign-in", Signal = tostring(S.t), Points = tolong(S.p), FirstSeen, LastSeen
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, kOp:string, kIp:string, kApp:string, kOid:string, kUpn:string, kStatus:string, kSig:string, kUri:string, kVault:string, kRid:string)[]),
+        (
+        AzureDiagnostics
+        | where TimeGenerated between (_s .. _e)
+        | where ResourceProvider =~ "MICROSOFT.KEYVAULT"
+        | extend kOp = OperationName, kIp = CallerIPAddress, kApp = tostring(column_ifexists("identity_claim_appid_g", "")), kOid = coalesce(tostring(column_ifexists("identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g", "")), tostring(column_ifexists("identity_claim_oid_g", ""))), kUpn = coalesce(tostring(column_ifexists("identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s", "")), tostring(column_ifexists("identity_claim_upn_s", ""))), kStatus = tostring(column_ifexists("httpStatusCode_d", "")), kSig = ResultSignature, kUri = tostring(column_ifexists("requestUri_s", "")), kVault = Resource, kRid = _ResourceId
+        | where kOp != "Authentication"
+        | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(kIp))
+        | where array_length(ExIds) == 0 or not(tolower(kApp) in (ExIds) or tolower(kOid) in (ExIds) or tolower(kUpn) in (ExIds))
+        | where not(IocFilter) or TimeGenerated < _s or _isIocIP(kIp) or (array_length(IocIds) > 0 and (tolower(kApp) in (IocIds) or tolower(kOid) in (IocIds) or tolower(kUpn) in (IocIds)))
+        | project TimeGenerated, kOp, kIp, kApp, kOid, kUpn, kStatus, kSig, kUri, kVault, kRid
+        ),
+        (
+        AZKVAuditLogs
+        | where TimeGenerated between (_s .. _e)
+        | extend kOp = OperationName, kIp = CallerIpAddress, kApp = tostring(Identity.claim.appid), kOid = coalesce(tostring(Identity.claim["http://schemas.microsoft.com/identity/claims/objectidentifier"]), tostring(Identity.claim.oid)), kUpn = tostring(Identity.claim["http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn"]), kStatus = tostring(HttpStatusCode), kSig = ResultSignature, kUri = RequestUri, kVault = tostring(split(_ResourceId, "/")[8]), kRid = _ResourceId
+        | where kOp != "Authentication"
+        | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(kIp))
+        | where array_length(ExIds) == 0 or not(tolower(kApp) in (ExIds) or tolower(kOid) in (ExIds) or tolower(kUpn) in (ExIds))
+        | where not(IocFilter) or TimeGenerated < _s or _isIocIP(kIp) or (array_length(IocIds) > 0 and (tolower(kApp) in (IocIds) or tolower(kOid) in (IocIds) or tolower(kUpn) in (IocIds)))
+        | project TimeGenerated, kOp, kIp, kApp, kOid, kUpn, kStatus, kSig, kUri, kVault, kRid
+        )
+    | project TimeGenerated, Vault = toupper(tostring(kVault)), VaultId = tolower(tostring(kRid)), Operation = tostring(kOp), CallerIp = tostring(kIp), AppId = tolower(tostring(kApp)), ObjectId = tolower(tostring(kOid)), Upn = tolower(tostring(kUpn)), Status = toint(todouble(kStatus)), ResultSig = tostring(kSig), RequestUri = tostring(kUri)
+    | summarize Reads = countif(Status between (200 .. 299) and Operation in ("SecretGet", "SecretList", "SecretListVersions", "SecretBackup", "KeyGet", "KeyList", "KeyBackup", "KeyUnwrap", "KeyDecrypt", "CertificateGet", "CertificateList", "CertificateBackup")), Denied = countif(Status in (401, 403)), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Entity = CallerIp, bin(TimeGenerated, 15m)
+    | summarize PeakReads = max(Reads), PeakDenied = max(Denied), FirstSeen = min(FirstSeen), LastSeen = max(LastSeen) by Entity
+    | extend S = pack_array(bag_pack("t", strcat(PeakReads, " Key Vault reads in 15 minutes"), "p", iff(PeakReads >= KvBurstReads, 20, 0)), bag_pack("t", strcat(PeakDenied, " denied Key Vault requests in 15 minutes"), "p", iff(PeakDenied >= KvDeniedMin, 10, 0)))
+    | mv-expand S
+    | where toint(S.p) > 0
+    | project Entity = tostring(Entity), Plane = "Key Vault", Signal = tostring(S.t), Points = tolong(S.p), FirstSeen, LastSeen
+    ),
+    (
+    union isfuzzy=true
+        (datatable(Entity:string, Ops:long, KeyOps:long, Roles:long, Diag:long, Run:long, FirstSeen:datetime, LastSeen:datetime)[]),
+        (
+        AzureActivity
+        | where TimeGenerated between (_s .. _e)
+        | where ActivityStatusValue in~ ("Success", "Succeeded", "Failure", "Failed")
+        | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(CallerIpAddress))
+        | where array_length(ExIds) == 0 or not(tolower(Caller) in (ExIds))
+        | where not(IocFilter) or TimeGenerated < _s or _isIocIP(CallerIpAddress) or (array_length(IocIds) > 0 and (tolower(Caller) in (IocIds) or Claims has_any (IocIds)))
+        | summarize Ops = dcount(OperationNameValue), KeyOps = dcountif(CorrelationId, OperationNameValue has_any ("listKeys", "listAccountSas", "listServiceSas", "listClusterUserCredential", "listClusterAdminCredential", "listClusterMonitoringUserCredential", "listsecrets", "publishxml", "listauthkeys", "listConnectionStrings", "listAdminKeys", "listQueryKeys", "beginGetAccess", "listCredentials")), Roles = dcountif(CorrelationId, OperationNameValue has "roleAssignments/write"), Diag = dcountif(CorrelationId, OperationNameValue has "diagnosticSettings" and OperationNameValue has "delete"), Run = dcountif(CorrelationId, OperationNameValue has "runCommand"), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Entity = tostring(CallerIpAddress), bin(TimeGenerated, 1m)
+        )
+    | summarize PeakOps = max(Ops), KeyOps = sum(KeyOps), Roles = sum(Roles), Diag = sum(Diag), Run = sum(Run), FirstSeen = min(FirstSeen), LastSeen = max(LastSeen) by Entity
+    | extend S = pack_array(bag_pack("t", strcat(PeakOps, " distinct Azure operations in one minute"), "p", iff(PeakOps >= ArmBurstMinOps, 15, 0)), bag_pack("t", "key or credential listing operations", "p", iff(KeyOps > 0, 15, 0)), bag_pack("t", "role assignment writes", "p", iff(Roles > 0, 10, 0)), bag_pack("t", "diagnostic setting deleted", "p", iff(Diag > 0, 20, 0)), bag_pack("t", "Run Command invoked", "p", iff(Run > 0, 15, 0)))
+    | mv-expand S
+    | where toint(S.p) > 0
+    | project Entity = tostring(Entity), Plane = "Azure control plane", Signal = tostring(S.t), Points = tolong(S.p), FirstSeen, LastSeen
+    ),
+    (
+    union isfuzzy=true
+        (datatable(Entity:string, Paths:long, Requests:long, Denied:long, FirstSeen:datetime, LastSeen:datetime)[]),
+        (
+        MicrosoftGraphActivityLogs
+        | where TimeGenerated between (_s .. _e)
+        | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(IPAddress))
+        | where array_length(ExIds) == 0 or not(tolower(AppId) in (ExIds) or tolower(ServicePrincipalId) in (ExIds) or tolower(UserId) in (ExIds))
+        | where not(IocFilter) or TimeGenerated < _s or _isIocIP(IPAddress) or (array_length(IocIds) > 0 and (tolower(AppId) in (IocIds) or tolower(ServicePrincipalId) in (IocIds) or tolower(UserId) in (IocIds)))
+        | summarize Paths = dcount(tostring(split(RequestUri, "?")[0])), Requests = count(), Denied = countif(toint(ResponseStatusCode) in (401, 403)), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Entity = tostring(IPAddress), bin(TimeGenerated, 1m)
+        )
+    | summarize PeakPaths = max(Paths), Requests = sum(Requests), Denied = sum(Denied), FirstSeen = min(FirstSeen), LastSeen = max(LastSeen) by Entity
+    | extend S = pack_array(bag_pack("t", strcat(PeakPaths, " distinct Graph paths in one minute"), "p", iff(PeakPaths >= GraphBurstMinPaths, 15, 0)), bag_pack("t", strcat(Denied, " denied Graph requests of ", Requests), "p", iff(Requests >= 20 and 100.0 * Denied / Requests >= DeniedRatioPct, 10, 0)))
+    | mv-expand S
+    | where toint(S.p) > 0
+    | project Entity = tostring(Entity), Plane = "Microsoft Graph", Signal = tostring(S.t), Points = tolong(S.p), FirstSeen, LastSeen
+    ),
+    (
+    union isfuzzy=true
+        (datatable(Entity:string, Ops:long, FirstSeen:datetime, LastSeen:datetime)[]),
+        (
+        StorageBlobLogs
+        | where TimeGenerated between (_s .. _e)
+        | where AuthenticationType has_any ("AccountKey", "SAS")
+        | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(iff(CallerIpAddress startswith "[", tostring(extract(@"^\[([^\]]+)\]", 1, CallerIpAddress)), tostring(split(CallerIpAddress, ":")[0]))))
+        | where array_length(ExIds) == 0 or not(tolower(RequesterAppId) in (ExIds) or tolower(RequesterObjectId) in (ExIds) or tolower(RequesterUpn) in (ExIds))
+        | where not(IocFilter) or TimeGenerated < _s or _isIocIP(iff(CallerIpAddress startswith "[", tostring(extract(@"^\[([^\]]+)\]", 1, CallerIpAddress)), tostring(split(CallerIpAddress, ":")[0]))) or (array_length(IocIds) > 0 and (tolower(RequesterAppId) in (IocIds) or tolower(RequesterObjectId) in (IocIds) or tolower(RequesterUpn) in (IocIds)))
+        | summarize Ops = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Entity = iff(CallerIpAddress startswith "[", tostring(extract(@"^\[([^\]]+)\]", 1, CallerIpAddress)), tostring(split(CallerIpAddress, ":")[0])), bin(TimeGenerated, 5m)
+        )
+    | summarize PeakOps = max(Ops), FirstSeen = min(FirstSeen), LastSeen = max(LastSeen) by Entity
+    | extend S = pack_array(bag_pack("t", strcat(PeakOps, " blob operations with account key or SAS in 5 minutes"), "p", iff(PeakOps >= StorageBurstOps, 15, 0)))
+    | mv-expand S
+    | where toint(S.p) > 0
+    | project Entity = tostring(Entity), Plane = "Storage", Signal = tostring(S.t), Points = tolong(S.p), FirstSeen, LastSeen
+    )
+| where isnotempty(Entity)
+| summarize Base = sum(Points), Planes = make_set(Plane, 10), Signals = make_set(Signal, 25), FirstSeen = min(FirstSeen), LastSeen = max(LastSeen) by Entity
+| extend Listed = HasIPs and (tolower(Entity) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(Entity, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(Entity, SuspectV6), false)))), PlaneCount = array_length(Planes)
+| extend Reported = array_length(ReportedInfraIPs) > 0 and tolower(Entity) in (ReportedInfraIPs)
+| extend Score = Base + iff(Listed, 40, 0) + iff(Reported, 30, 0) + case(PlaneCount >= 3, 20, PlaneCount == 2, 10, 0)
+| extend Signals = array_concat(iff(Listed, pack_array("matches a suspect address"), dynamic([])), iff(Reported, pack_array("address named in public reporting"), dynamic([])), iff(PlaneCount >= 2, pack_array(strcat("seen in ", PlaneCount, " planes")), dynamic([])), Signals)
+| project Severity = case(Score >= 70, "Critical", Score >= 50, "High", Score >= 30, "Medium", "Low"), Score, ["Source IP"] = Entity, ["Plane Count"] = PlaneCount, Planes = strcat_array(Planes, ", "), Why = strcat_array(Signals, "; "), ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No")
+| sort by Score desc
+| take 200

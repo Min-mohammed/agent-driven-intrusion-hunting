@@ -1,0 +1,20 @@
+// HUNT: T8-01 Parsed suspect values: exactly what the workbook will match
+// MITRE ATT&CK: T1078, T1071
+// PURPOSE: The suspect values after parsing, by type, so that a typing or format problem is visible before reading results.
+// IOC-DRIVEN
+// TABLES: none (reads parameters only)
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+print T = pack_array(
+    bag_pack("Order", 1, "Type", "Addresses and CIDR ranges", "Values", _arr(_i.ip)),
+    bag_pack("Order", 2, "Type", "Application IDs", "Values", _arr(_i.app)),
+    bag_pack("Order", 3, "Type", "Accounts", "Values", _arr(_i.acct)),
+    bag_pack("Order", 4, "Type", "User agent fragments", "Values", _arr(_i.ua)),
+    bag_pack("Order", 5, "Type", "Token IDs", "Values", _arr(_i.tok)),
+    bag_pack("Order", 6, "Type", "SHA-256 file hashes", "Values", _arr(_i.sha)))
+| mv-expand T
+| project Order = toint(T.Order), ["Value Type"] = tostring(T.Type), Count = array_length(T.Values), ["Parsed Values"] = strcat_array(T.Values, ", ")
+| sort by Order asc
+| project-away Order

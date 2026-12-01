@@ -1,0 +1,36 @@
+// HUNT: T5-02 Resource provider roll-up for suspect actors
+// MITRE ATT&CK: T1526, T1580
+// PURPOSE: Operations by the suspect actors grouped by resource provider family.
+// IOC-DRIVEN
+// TABLES: AzureActivity
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectAppIds = _arr(_i.app);
+let SuspectAccounts = _arr(_i.acct);
+let SuspectTokenIds = _arr(_i.tok);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let HasIPs = array_length(SuspectIPs) > 0;
+let HasAppIds = array_length(SuspectAppIds) > 0;
+let HasAccounts = array_length(SuspectAccounts) > 0;
+let HasTokens = array_length(SuspectTokenIds) > 0;
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Caller:string, CallerIp:string, AppId:string, TokenId:string, Operation:string, Status:string, SubStatus:string, ResourceId:string, ResourceGroup:string, CorrelationId:string)[]),
+    (
+    AzureActivity
+    | where TimeGenerated between (_s .. _e)
+    | where ((HasIPs and (tolower(CallerIpAddress) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(CallerIpAddress, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(CallerIpAddress, SuspectV6), false))))) or (HasAccounts and tolower(Caller) in (SuspectAccounts)) or (HasAppIds and (tolower(Caller) in (SuspectAppIds) or Claims has_any (SuspectAppIds))) or (HasTokens and Claims has_any (SuspectTokenIds)))
+    | where ActivityStatusValue in~ ("Success", "Succeeded", "Failure", "Failed")
+    | extend C = parse_json(Claims)
+    | extend AppId = tostring(C.appid), TokenId = tostring(C.uti), CallerObjectId = tostring(C["http://schemas.microsoft.com/identity/claims/objectidentifier"])
+    | project TimeGenerated, Caller = tostring(Caller), CallerIp = tostring(CallerIpAddress), AppId, TokenId, Operation = tostring(OperationNameValue), Status = tostring(ActivityStatusValue), SubStatus = tostring(ActivitySubstatusValue), ResourceId = tolower(tostring(_ResourceId)), ResourceGroup = tolower(tostring(ResourceGroup)), CorrelationId = tostring(CorrelationId)
+    )
+| extend Provider = case(Operation has "Microsoft.Storage", "Storage", Operation has "Microsoft.KeyVault", "KeyVault", Operation has "Microsoft.Compute", "Compute", Operation has "Microsoft.DataFactory", "DataFactory", Operation has "Microsoft.ContainerService", "ContainerService", Operation has "Microsoft.CognitiveServices" or Operation has "Microsoft.MachineLearningServices", "CognitiveServices and ML", Operation has "Microsoft.Web", "Web", Operation has "Microsoft.Sql", "Sql", Operation has "Microsoft.Authorization", "Authorization", Operation has "Microsoft.Network", "Network", Operation has "Microsoft.Insights", "Insights", Operation has "Microsoft.Resources", "Resources", "Other")
+| summarize Operations = dcount(CorrelationId), Succeeded = dcountif(CorrelationId, Status in~ ("Success", "Succeeded")), Failed = dcountif(CorrelationId, Status in~ ("Failure", "Failed")), Resources = dcount(ResourceId), OperationNames = make_set(Operation, 20), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), AfterCount = dcountif(CorrelationId, isnotnull(ContainmentTime) and TimeGenerated > ContainmentTime) by Caller, AppId, Provider
+| project Caller, ["App ID"] = AppId, ["Resource Provider"] = Provider, Operations, Successful = Succeeded, Failed, ["Distinct Resources"] = Resources, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["Operations After Containment"] = iff(isnull(ContainmentTime), "Containment time not set", tostring(AfterCount)), ["First 20 Operation Names"] = strcat_array(OperationNames, ", ")
+| sort by Operations desc
+| take 100

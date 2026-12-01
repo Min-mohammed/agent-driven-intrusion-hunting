@@ -1,0 +1,48 @@
+// HUNT: T0-08 Server telemetry matrix
+// MITRE ATT&CK: TA0005
+// PURPOSE: Per computer: process creation events (4688) and how many carry a command line, Sysmon process events, IIS log rows and Linux audit execution records.
+// COVERAGE
+// TABLES: SecurityEvent, Event, W3CIISLog, Syslog
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+union
+    (union isfuzzy=true
+    (datatable(Computer:string, Ev4688:long, WithCmd:long)[]),
+    (
+    SecurityEvent
+    | where TimeGenerated between (_s .. _e)
+    | where EventID == 4688
+    | summarize Ev4688 = count(), WithCmd = countif(isnotempty(CommandLine)) by Computer
+    | project Computer = tostring(Computer), Ev4688 = tolong(Ev4688), WithCmd = tolong(WithCmd)
+    )),
+    (union isfuzzy=true
+    (datatable(Computer:string, SysmonProc:long)[]),
+    (
+    Event
+    | where TimeGenerated between (_s .. _e)
+    | where Source == "Microsoft-Windows-Sysmon" and EventID == 1
+    | summarize SysmonProc = count() by Computer
+    | project Computer = tostring(Computer), SysmonProc = tolong(SysmonProc)
+    )),
+    (union isfuzzy=true
+    (datatable(Computer:string, IisRows:long)[]),
+    (
+    W3CIISLog
+    | where TimeGenerated between (_s .. _e)
+    | summarize IisRows = count() by Computer
+    | project Computer = tostring(Computer), IisRows = tolong(IisRows)
+    )),
+    (union isfuzzy=true
+    (datatable(Computer:string, AuditExec:long)[]),
+    (
+    Syslog
+    | where TimeGenerated between (_s .. _e)
+    | where SyslogMessage has "type=EXECVE" or (SyslogMessage has "type=SYSCALL" and SyslogMessage has_any ("syscall=59", "SYSCALL=execve"))
+    | summarize AuditExec = count() by Computer
+    | project Computer = tostring(Computer), AuditExec = tolong(AuditExec)
+    ))
+| summarize Ev4688 = sum(Ev4688), WithCmd = sum(WithCmd), SysmonProc = sum(SysmonProc), IisRows = sum(IisRows), AuditExec = sum(AuditExec) by Computer
+| extend CmdPct = iff(coalesce(Ev4688, 0) > 0, round(100.0 * WithCmd / Ev4688, 1), real(null))
+| project Computer, ["Process Events 4688"] = coalesce(Ev4688, 0), ["4688 With Command Line Pct"] = CmdPct, ["Command Line Auditing"] = case(coalesce(Ev4688, 0) == 0, "No 4688 events", CmdPct < 5, "Not enabled: command lines are empty", "Enabled"), ["Sysmon Process Events"] = coalesce(SysmonProc, 0), ["IIS Log Rows"] = coalesce(IisRows, 0), ["Linux Audit Execution Records"] = coalesce(AuditExec, 0)
+| sort by ["IIS Log Rows"] desc, Computer asc
+| take 1000

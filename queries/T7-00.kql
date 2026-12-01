@@ -1,0 +1,81 @@
+// HUNT: T7-00 Overview
+// MITRE ATT&CK: T1098, T1136, T1078
+// PURPOSE: Counts of persistence candidates and containment actions, with the time of the last matching event. Activity after containment is the T7-03 grid.
+// MIXED
+// TABLES: AuditLogs, OfficeActivity, AzureActivity, SecurityEvent, Event, DeviceEvents
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+union
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, Plane:string, Category:string, Actor:string, ActorIp:string, Target:string, Detail:string)[]),
+        (
+        AuditLogs
+        | where TimeGenerated between (_s .. _e)
+        | where OperationName has_any ("Add service principal credentials", "Certificates and secrets management", "Add service principal", "Add application", "Add member to role", "Add eligible member to role", "Add app role assignment", "Add delegated permission grant", "Consent to application", "Add owner to", "Add user", "Invite external user") or (OperationName has "Update application" and tostring(TargetResources) has "FederatedIdentityCredentials")
+        | where Result =~ "success"
+        | extend Actor = tostring(coalesce(InitiatedBy.user.userPrincipalName, InitiatedBy.app.displayName)), ActorId = tolower(tostring(coalesce(InitiatedBy.user.id, InitiatedBy.app.servicePrincipalId))), ActorIp = tostring(InitiatedBy.user.ipAddress)
+        | project TimeGenerated, Plane = "Entra ID", Category = case(OperationName has "credentials" or OperationName has "Certificates and secrets", "New or changed application credential", tostring(TargetResources) has "FederatedIdentityCredentials" and OperationName has "Update application", "Federated credential", OperationName has "member to role", "Directory role assignment", OperationName has "app role assignment", "App role assignment", OperationName has "permission grant" or OperationName has "Consent", "Consent or permission grant", OperationName has "owner", "Owner added", OperationName has "Invite", "Guest invited", OperationName has "Add user", "New user", "New application or service principal"), Actor, ActorIp, Target = tostring(coalesce(TargetResources[0].userPrincipalName, TargetResources[0].displayName)), Detail = tostring(OperationName)
+        ),
+        (
+        OfficeActivity
+        | where TimeGenerated between (_s .. _e)
+        | where Operation in ("New-InboxRule", "Set-InboxRule", "UpdateInboxRules", "Set-Mailbox", "Add-MailboxPermission", "New-TransportRule")
+        | where Operation != "Set-Mailbox" or Parameters has_any ("ForwardingSmtpAddress", "ForwardingAddress", "DeliverToMailboxAndForward")
+        | project TimeGenerated, Plane = "Exchange Online", Category = case(Operation in ("New-InboxRule", "Set-InboxRule", "UpdateInboxRules"), "Inbox rule", Operation == "Set-Mailbox", "Mailbox forwarding", Operation == "Add-MailboxPermission", "Mailbox permission", "Transport rule"), Actor = tostring(UserId), ActorIp = tostring(coalesce(ClientIP, Client_IPAddress)), Target = tostring(coalesce(MailboxOwnerUPN, OfficeObjectId)), Detail = substring(tostring(Parameters), 0, 500)
+        ),
+        (
+        AzureActivity
+        | where TimeGenerated between (_s .. _e)
+        | where OperationNameValue has_any ("virtualMachines/extensions/write", "runbooks/write", "automationAccounts/webhooks/write", "automationAccounts/jobs/write", "Microsoft.Logic/workflows/write", "deploymentScripts/write", "listAccountSas/action", "listServiceSas/action", "federatedIdentityCredentials/write", "sshPublicKeys/write", "roleAssignments/write", "Microsoft.Web/sites/functions/write", "generateUserDelegationKey/action")
+        | where ActivityStatusValue in~ ("Success", "Succeeded")
+        | project TimeGenerated, Plane = "Azure", Category = case(OperationNameValue has "extensions", "VM extension", OperationNameValue has_any ("runbooks", "webhooks", "jobs"), "Automation runbook, webhook or job", OperationNameValue has "Microsoft.Logic", "Logic App workflow", OperationNameValue has "deploymentScripts", "Deployment script", OperationNameValue has_any ("listAccountSas", "listServiceSas", "generateUserDelegationKey"), "Storage SAS or delegation key issued through ARM", OperationNameValue has "federatedIdentityCredentials", "Federated credential on managed identity", OperationNameValue has "sshPublicKeys", "SSH public key", OperationNameValue has "roleAssignments", "Azure role assignment", "Function change"), Actor = tostring(Caller), ActorIp = tostring(CallerIpAddress), Target = tostring(_ResourceId), Detail = tostring(OperationNameValue)
+        ),
+        (
+        SecurityEvent
+        | where TimeGenerated between (_s .. _e)
+        | where EventID in (4720, 4698, 4697)
+        | project TimeGenerated, Plane = "Windows host or domain", Category = case(EventID == 4720, "New account", EventID == 4698, "Scheduled task created", "Service installed"), Actor = strcat(SubjectDomainName, @"\", SubjectUserName), ActorIp = "", Target = tostring(Computer), Detail = case(EventID == 4720, tostring(TargetUserName), EventID == 4698, tostring(extract(@"<Data Name=""TaskName"">([^<]*)</Data>", 1, EventData)), strcat(ServiceName, " ", ServiceFileName))
+        ),
+        (
+        Event
+        | where TimeGenerated between (_s .. _e)
+        | where EventLog == "System" and EventID == 7045
+        | project TimeGenerated, Plane = "Windows host or domain", Category = "Service installed", Actor = tostring(UserName), ActorIp = "", Target = tostring(Computer), Detail = substring(tostring(RenderedDescription), 0, 400)
+        ),
+        (
+        DeviceEvents
+        | where TimeGenerated between (_s .. _e)
+        | where ActionType in ("ScheduledTaskCreated", "ServiceInstalled", "UserAccountCreated")
+        | project TimeGenerated, Plane = "Windows host or domain", Category = case(ActionType == "ScheduledTaskCreated", "Scheduled task created", ActionType == "ServiceInstalled", "Service installed", "New account"), Actor = tostring(InitiatingProcessAccountName), ActorIp = "", Target = tostring(DeviceName), Detail = substring(tostring(AdditionalFields), 0, 400)
+        )
+    | summarize Count = count(), LastEvent = max(TimeGenerated)
+    | extend Metric = "Persistence candidates created in range", Amber = tolong(1000000), Order = 0
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, Plane:string, Action:string, Actor:string, Target:string, Detail:string)[]),
+        (
+        AuditLogs
+        | where TimeGenerated between (_s .. _e)
+        | where OperationName has_any ("Remove service principal credentials", "Certificates and secrets management", "Remove service principal", "Hard delete service principal", "Delete application", "Disable account", "Reset password", "Remove member from role", "Remove eligible member from role", "Remove app role assignment", "Remove delegated permission grant", "Remove owner from", "StsRefreshTokenValidFrom", "Update service principal")
+        | where Result =~ "success"
+        | extend Blob = tostring(TargetResources)
+        | extend NewKeys = array_length(coalesce(extract_all(@"KeyIdentifier=([0-9a-fA-F-]+)", tostring(TargetResources[0].modifiedProperties[0].newValue)), dynamic([]))), OldKeys = array_length(coalesce(extract_all(@"KeyIdentifier=([0-9a-fA-F-]+)", tostring(TargetResources[0].modifiedProperties[0].oldValue)), dynamic([])))
+        | extend Action = case(OperationName has "Remove service principal credentials", "Service principal credential removed", OperationName has "Certificates and secrets" and OldKeys > NewKeys, "Application credential removed", OperationName has "Certificates and secrets", "", OperationName has "Update service principal" and Blob has "AccountEnabled" and Blob has "false", "Service principal disabled", OperationName has "Update service principal", "", OperationName has "Remove service principal" or OperationName has "Hard delete service principal", "Service principal deleted", OperationName has "Delete application", "Application deleted", OperationName has "Disable account", "User account disabled", OperationName has "Reset password", "Password reset", OperationName has "StsRefreshTokenValidFrom", "Sessions revoked", OperationName has "from role", "Directory role assignment removed", OperationName has "app role assignment", "App role assignment removed", OperationName has "permission grant", "Delegated permission grant removed", "Owner removed")
+        | where isnotempty(Action)
+        | project TimeGenerated, Plane = "Entra ID", Action, Actor = tostring(coalesce(InitiatedBy.user.userPrincipalName, InitiatedBy.app.displayName)), Target = tostring(coalesce(TargetResources[0].userPrincipalName, TargetResources[0].displayName)), Detail = tostring(OperationName)
+        ),
+        (
+        AzureActivity
+        | where TimeGenerated between (_s .. _e)
+        | where OperationNameValue has_any ("regenerateKey", "regenerateAccessKey", "roleAssignments/delete", "accessPolicies/write", "newpassword/action", "rotateClusterCertificates/action", "revokeUserDelegationKeys/action", "resetAADProfile/action", "revokeAccess/action")
+        | where ActivityStatusValue in~ ("Success", "Succeeded")
+        | project TimeGenerated, Plane = "Azure", Action = case(OperationNameValue has_any ("regenerateKey", "regenerateAccessKey"), strcat("Key regenerated ", tostring(extract(@"keyName\W+(\w+)", 1, Properties))), OperationNameValue has "roleAssignments/delete", "Azure role assignment removed", OperationNameValue has "accessPolicies/write", "Key Vault access policy written (removal cannot be confirmed without the request body)", OperationNameValue has "newpassword", "Publishing credentials reset", OperationNameValue has "rotateClusterCertificates", "AKS certificates rotated", OperationNameValue has "revokeUserDelegationKeys", "Storage user delegation keys revoked", OperationNameValue has "revokeAccess", "Disk or snapshot export access revoked", "AKS directory profile reset"), Actor = tostring(Caller), Target = tostring(_ResourceId), Detail = tostring(OperationNameValue)
+        )
+    | summarize Count = count(), LastEvent = max(TimeGenerated)
+    | extend Metric = "Containment actions observed in range", Amber = tolong(1000000), Order = 1
+    )
+| extend Level = case(Count == 0, 0, Count <= Amber, 1, 2), LastEventText = iff(isnull(LastEvent), "No event in range", strcat("Last event ", format_datetime(LastEvent, "yyyy-MM-dd HH:mm:ss"), " UTC"))
+| project Order, Metric, Count, Level, LastEventText
+| sort by Order asc

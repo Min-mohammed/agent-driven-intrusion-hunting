@@ -1,0 +1,42 @@
+// HUNT: T7-04 Storage account key exposure and rotation
+// MITRE ATT&CK: T1552, T1528
+// PURPOSE: Storage accounts whose keys or SAS were handed out through Azure Resource Manager, and whether key regeneration followed.
+// FINGERPRINT
+// TABLES: AzureActivity
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectAppIds = _arr(_i.app);
+let SuspectAccounts = _arr(_i.acct);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let HasIPs = array_length(SuspectIPs) > 0;
+let HasAppIds = array_length(SuspectAppIds) > 0;
+let HasAccounts = array_length(SuspectAccounts) > 0;
+let Ops = materialize(union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Account:string, IsList:bool, IsRegen:bool, Caller:string, CallerIp:string, KeyName:string)[]),
+    (
+    AzureActivity
+    | where TimeGenerated between (_s .. _e)
+    | where OperationNameValue has "Microsoft.Storage" and OperationNameValue has_any ("listKeys", "listAccountSas", "listServiceSas", "regenerateKey")
+    | where ActivityStatusValue in~ ("Success", "Succeeded")
+    | project TimeGenerated, Account = tolower(tostring(_ResourceId)), IsList = OperationNameValue has_any ("listKeys", "listAccountSas", "listServiceSas"), IsRegen = OperationNameValue has "regenerateKey", Caller = tostring(Caller), CallerIp = tostring(CallerIpAddress), KeyName = tostring(extract(@"keyName\W+(\w+)", 1, Properties))
+    ));
+let Exposed = Ops
+| where IsList
+| summarize FirstExposure = min(TimeGenerated), LastExposure = max(TimeGenerated), ListOperations = count(), ExposedTo = make_set(Caller, 10), ExposedToIps = make_set(CallerIp, 10), SuspectExposures = countif((HasIPs and (tolower(CallerIp) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(CallerIp, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(CallerIp, SuspectV6), false))))) or (HasAccounts and tolower(Caller) in (SuspectAccounts)) or (HasAppIds and tolower(Caller) in (SuspectAppIds))) by Account;
+let Regen = Ops
+| where IsRegen
+| join kind=inner (Exposed | project Account, LastExposure) on Account
+| where TimeGenerated > LastExposure
+| summarize RegensAfter = count(), LastRegen = max(TimeGenerated), KeysRegenerated = make_set(KeyName, 4) by Account;
+Exposed
+| join kind=leftouter Regen on Account
+| extend Assessment = case(isnull(RegensAfter), "No key regeneration seen after the last exposure", RegensAfter == 1, "One regeneration after exposure: the other key may still be the exposed one", "Two or more regenerations after exposure: confirm both keys in the posture tile")
+| project ["Storage Account"] = Account, Assessment, ["Exposures To Suspect Actors"] = SuspectExposures, ["List Operations"] = ListOperations, ["First Exposure (UTC)"] = format_datetime(FirstExposure, "yyyy-MM-dd HH:mm:ss"), ["Last Exposure (UTC)"] = format_datetime(LastExposure, "yyyy-MM-dd HH:mm:ss"), ["Regenerations After Exposure"] = coalesce(RegensAfter, 0), ["Last Regeneration (UTC)"] = format_datetime(LastRegen, "yyyy-MM-dd HH:mm:ss"), ["Keys Regenerated"] = strcat_array(KeysRegenerated, ", "), ["First 10 Exposed To"] = strcat_array(ExposedTo, ", "), ["Exposed To Addresses"] = strcat_array(ExposedToIps, ", ")
+| extend Severity = case(Assessment startswith "No key regeneration", "High", Assessment startswith "One", "Medium", "Low")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Exposures To Suspect Actors"] desc, ["Regenerations After Exposure"] asc
+| project-reorder Severity
+| take 200

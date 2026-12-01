@@ -1,0 +1,66 @@
+// HUNT: T10-01 Hosts calling public model endpoints
+// MITRE ATT&CK: T1071.001, T1102, T1567
+// PURPOSE: Devices and addresses that connected to, or resolved, public model inference endpoints and resellers, with the calling process and the device type where known.
+// FINGERPRINT
+// TABLES: DeviceInfo, DeviceNetworkEvents, CommonSecurityLog, DnsEvents, ASimDnsActivityLogs, AZFWApplicationRule
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let LlmApiDomains = _lst("{LlmApiDomains:escapejson}");
+let ApprovedAiHosts = _lst(tolower("{ApprovedAiHosts:escapejson}"));
+let ReportedInfraDomains = _lst(tolower("{ReportedInfraDomains:escapejson}"));
+let LlmCallsPerHour = coalesce(toint("{LlmCallsPerHour}"), 20);
+let Dev = union isfuzzy=true
+    (datatable(Host:string, DeviceType:string, OSPlatform:string)[]),
+    (
+    DeviceInfo
+    | where TimeGenerated between (_s .. _e)
+    | summarize arg_max(TimeGenerated, DeviceType, OSPlatform) by Host = tolower(tostring(DeviceName))
+    | project Host, DeviceType = tostring(DeviceType), OSPlatform = tostring(OSPlatform)
+    );
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Host:string, Evidence:string, Process:string, Destination:string, Detail:string)[]),
+    (
+    DeviceNetworkEvents
+    | where TimeGenerated between (_s .. _e)
+    | where RemoteUrl has_any (LlmApiDomains)
+    | project TimeGenerated, Host = tolower(tostring(DeviceName)), Evidence = "Endpoint network connection", Process = tolower(tostring(InitiatingProcessFileName)), Destination = tostring(RemoteUrl), Detail = substring(tostring(InitiatingProcessCommandLine), 0, 300)
+    ),
+    (
+    CommonSecurityLog
+    | where TimeGenerated between (_s .. _e)
+    | where DestinationHostName has_any (LlmApiDomains) or RequestURL has_any (LlmApiDomains)
+    | project TimeGenerated, Host = tolower(tostring(SourceIP)), Evidence = strcat("Proxy or firewall: ", DeviceVendor, " ", DeviceProduct), Process = tolower(tostring(RequestClientApplication)), Destination = tostring(coalesce(DestinationHostName, RequestURL)), Detail = ""
+    ),
+    (
+    DnsEvents
+    | where TimeGenerated between (_s .. _e)
+    | where Name has_any (LlmApiDomains)
+    | project TimeGenerated, Host = tolower(tostring(ClientIP)), Evidence = "DNS query (DnsEvents)", Process = "", Destination = tostring(Name), Detail = ""
+    ),
+    (
+    ASimDnsActivityLogs
+    | where TimeGenerated between (_s .. _e)
+    | where DnsQuery has_any (LlmApiDomains)
+    | project TimeGenerated, Host = tolower(tostring(coalesce(SrcHostname, SrcIpAddr))), Evidence = "DNS query (ASIM)", Process = tolower(tostring(SrcProcessName)), Destination = tostring(DnsQuery), Detail = ""
+    ),
+    (
+    AZFWApplicationRule
+    | where TimeGenerated between (_s .. _e)
+    | where Fqdn has_any (LlmApiDomains)
+    | project TimeGenerated, Host = tolower(tostring(SourceIp)), Evidence = strcat("Azure Firewall application rule: ", Action), Process = "", Destination = tostring(Fqdn), Detail = ""
+    )
+| where not(tolower(Host) in (ApprovedAiHosts))
+| extend Domain = tolower(tostring(extract(@"(?:https?://)?([^/:\s]+)", 1, Destination)))
+| extend ProcessClass = case(isempty(Process), "Not recorded by this source", Process in ("chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "safari", "iexplore.exe", "msedgewebview2.exe"), "Browser", "Non-browser process")
+| summarize Events = count(), Hours = dcount(bin(TimeGenerated, 1h)), Domains = make_set(Domain, 15), Reported = countif(Domain has_any (ReportedInfraDomains)), Details = make_set(Detail, 5), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Host, Evidence, Process, ProcessClass
+| extend PerActiveHour = round(1.0 * Events / Hours, 1)
+| join kind=leftouter Dev on Host
+| extend Assessment = case(DeviceType =~ "Server" and ProcessClass != "Browser", "Server calling a model endpoint from a non-browser process", ProcessClass == "Non-browser process" and PerActiveHour >= LlmCallsPerHour, "Sustained calls from a non-browser process", ProcessClass == "Browser", "Browser use", "Review")
+| where ProcessClass != "Browser" or DeviceType =~ "Server" or Reported > 0
+| project Host, ["Device Type"] = coalesce(DeviceType, "Not in DeviceInfo"), ["OS Platform"] = OSPlatform, Evidence, Process, Assessment, ["Contacts With Reported Domains"] = Reported, Events, ["Active Hours"] = Hours, ["Events Per Active Hour"] = PerActiveHour, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 15 Domains"] = strcat_array(Domains, ", "), ["First 5 Command Lines"] = strcat_array(Details, " || ")
+| extend Severity = case(["Contacts With Reported Domains"] > 0, "High", Assessment startswith "Server" or Assessment startswith "Sustained", "Medium", "Low")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, Assessment desc, Events desc
+| project-reorder Severity
+| take 100

@@ -1,0 +1,415 @@
+// HUNT: T0-01 Telemetry readiness for this workspace and hunt window
+// MITRE ATT&CK: TA0005
+// PURPOSE: Every table this workbook queries: tier, what it enables, rows and days with data in range, first and last event, coverage state and a retention note.
+// COVERAGE
+// TABLES: SigninLogs, AADNonInteractiveUserSignInLogs, AADServicePrincipalSignInLogs, AADManagedIdentitySignInLogs, ADFSSignInLogs, AuditLogs, MicrosoftGraphActivityLogs, AzureActivity, AzureDiagnostics, AZKVAuditLogs, AGWAccessLogs, AppServiceHTTPLogs, AppServiceConsoleLogs, AppServiceAuditLogs, W3CIISLog, CommonSecurityLog, StorageBlobLogs, StorageFileLogs, ADFPipelineRun, ADFActivityRun, OfficeActivity, DeviceProcessEvents, DeviceNetworkEvents, DeviceFileEvents, DeviceRegistryEvents, DeviceEvents, DeviceLogonEvents, DeviceInfo, SecurityEvent, Event, Syslog, DnsEvents, ASimDnsActivityLogs, AZFWApplicationRule, SecurityAlert, CopilotActivity, AWSCloudTrail, AgentsInfo, AADAgentRiskEvents, AADRiskyAgents, AzureDevOpsAuditing, AADRiskyServicePrincipals, AADServicePrincipalRiskEvents, OAuthAppInfo, GitHubAuditLogPolling_CL, GitHubAuditLogsV2_CL, GitHubAuditLogsV3_CL, AKSAudit, AKSAuditAdmin
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let _b = _s - coalesce(toint("{BaselineDays}"), 30) * 1d;
+let Expected = datatable(TableName:string, Plane:string, Tier:string, Enables:string)[
+    "SigninLogs", "Identity", "Core", "Interactive user sign-ins: device code flow, password spray, session IDs for mailbox correlation",
+    "AADNonInteractiveUserSignInLogs", "Identity", "Supporting", "Token refresh and background sign-ins by users: spray volume, sessions",
+    "AADServicePrincipalSignInLogs", "Identity", "Core", "Application sign-ins: source address, credential key ID, error codes, token IDs",
+    "AADManagedIdentitySignInLogs", "Identity", "High value", "Token issuance for managed identities and the resources requested",
+    "ADFSSignInLogs", "Identity", "Optional", "Federated sign-ins through AD FS",
+    "AuditLogs", "Identity", "Core", "Directory changes: credentials, roles, owners, consent, users, federation",
+    "MicrosoftGraphActivityLogs", "Identity", "High value", "Every Microsoft Graph request: enumeration, denied calls, writes, token reuse",
+    "AzureActivity", "Azure control plane", "Core", "Azure management operations: tempo, retries, validation sweeps, key listing, role and logging changes",
+    "AzureDiagnostics", "Azure data plane and edge", "High value", "Shared table: Key Vault data plane, Front Door and Application Gateway access logs, AI service requests",
+    "AZKVAuditLogs", "Azure data plane", "High value", "Key Vault data plane in resource-specific mode: secret, key and certificate reads",
+    "AGWAccessLogs", "Web", "High value", "Application Gateway access log in resource-specific mode",
+    "AppServiceHTTPLogs", "Web", "High value", "Requests that reach an App Service, including the SCM site and requests that bypass the edge",
+    "AppServiceConsoleLogs", "Web", "Optional", "Console output of App Service workers: identity endpoint requests",
+    "AppServiceAuditLogs", "Web", "Supporting", "Publishing logins to App Service over FTP and the SCM site",
+    "W3CIISLog", "Web", "High value", "Requests to on-premises and IaaS IIS servers",
+    "CommonSecurityLog", "Network and web", "Supporting", "WAF, proxy and firewall records in CEF: inbound requests and outbound destinations",
+    "StorageBlobLogs", "Azure data plane", "High value", "Blob reads, lists, writes and deletes with authentication type and caller address",
+    "StorageFileLogs", "Azure data plane", "Supporting", "File share reads, lists, writes and deletes",
+    "ADFPipelineRun", "Azure data plane", "Optional", "Data Factory pipeline runs",
+    "ADFActivityRun", "Azure data plane", "Optional", "Data Factory activity runs and outcomes",
+    "OfficeActivity", "Microsoft 365", "High value", "Exchange, SharePoint, OneDrive and Teams audit: mailbox item access, file access by applications",
+    "DeviceProcessEvents", "Endpoint", "Core", "Process creation with command line and parent chain on onboarded devices",
+    "DeviceNetworkEvents", "Endpoint", "High value", "Outbound connections by process: request-capture services, model endpoints, metadata endpoint",
+    "DeviceFileEvents", "Endpoint", "High value", "File creation: dumps, scripts, agent configuration files",
+    "DeviceRegistryEvents", "Endpoint", "Supporting", "Registry changes on onboarded devices: Run key persistence",
+    "DeviceEvents", "Endpoint", "Supporting", "Process access to LSASS and other endpoint events",
+    "DeviceLogonEvents", "Endpoint", "Supporting", "Logons on onboarded devices, used by Investigate",
+    "DeviceInfo", "Endpoint", "Supporting", "Device type and internet-facing flag",
+    "SecurityEvent", "Endpoint and domain", "Core", "Windows security log: process creation 4688, logons, directory changes, Kerberos tickets",
+    "Event", "Endpoint and domain", "Supporting", "Sysmon process creation and process access, System log",
+    "Syslog", "Endpoint", "Supporting", "Linux audit execution records forwarded to syslog",
+    "DnsEvents", "Network", "Supporting", "DNS queries from Windows DNS servers",
+    "ASimDnsActivityLogs", "Network", "Supporting", "DNS queries in the normalized DNS table",
+    "AZFWApplicationRule", "Network", "Supporting", "Outbound FQDNs seen by Azure Firewall",
+    "SecurityAlert", "Alerts", "Supporting", "Alerts that mention a value under investigation",
+    "CopilotActivity", "AI services", "Optional", "Enterprise agent and assistant activity inventory",
+    "AWSCloudTrail", "AWS", "Optional", "AWS control plane: secret reads, identity discovery, user pool sign-ups, log searches, compute launches",
+    "AgentsInfo", "AI services", "Optional", "AI agent inventory: owners, sharing, tools, MCP servers, data sources, permissions",
+    "AADAgentRiskEvents", "Identity", "Optional", "Risk detections on AI agent identities",
+    "AADRiskyAgents", "Identity", "Optional", "Current risk state of AI agent identities",
+    "AzureDevOpsAuditing", "Source control", "Optional", "Azure DevOps audit events: tokens, service connections, variable groups, pipelines, permissions, audit stream",
+    "AADRiskyServicePrincipals", "Identity", "Optional", "Current risk state of service principals",
+    "AADServicePrincipalRiskEvents", "Identity", "Optional", "Risk detections on service principals",
+    "OAuthAppInfo", "Identity", "Optional", "Inventory of applications with their privilege level and permissions",
+    "GitHubAuditLogPolling_CL", "Source control", "Optional", "GitHub Enterprise audit events (polling connector)",
+    "GitHubAuditLogsV2_CL", "Source control", "Optional", "GitHub Enterprise audit events (current connector)",
+    "GitHubAuditLogsV3_CL", "Source control", "Optional", "GitHub Enterprise audit events (storage-based connector)",
+    "AKSAudit", "Azure data plane", "Optional", "Kubernetes API server audit with get and list requests: secret reads, pod creation, request body for pods when the audit level records it",
+    "AKSAuditAdmin", "Azure data plane", "Optional", "Kubernetes API server audit of changes only: pod and object creation, without get and list requests"
+];
+let WindowDays = max_of(tolong(1), tolong((_e - _s) / 1d));
+let Seen = union isfuzzy=true
+    (datatable(TableName:string, RowsInRange:long, RowsInBaseline:long, DaysInRange:long, FirstEvent:datetime, LastEvent:datetime)[]),
+    (
+    SigninLogs
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "SigninLogs"
+    ),
+    (
+    AADNonInteractiveUserSignInLogs
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AADNonInteractiveUserSignInLogs"
+    ),
+    (
+    AADServicePrincipalSignInLogs
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AADServicePrincipalSignInLogs"
+    ),
+    (
+    AADManagedIdentitySignInLogs
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AADManagedIdentitySignInLogs"
+    ),
+    (
+    ADFSSignInLogs
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "ADFSSignInLogs"
+    ),
+    (
+    AuditLogs
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AuditLogs"
+    ),
+    (
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "MicrosoftGraphActivityLogs"
+    ),
+    (
+    AzureActivity
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AzureActivity"
+    ),
+    (
+    AzureDiagnostics
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AzureDiagnostics"
+    ),
+    (
+    AZKVAuditLogs
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AZKVAuditLogs"
+    ),
+    (
+    AGWAccessLogs
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AGWAccessLogs"
+    ),
+    (
+    AppServiceHTTPLogs
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AppServiceHTTPLogs"
+    ),
+    (
+    AppServiceConsoleLogs
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AppServiceConsoleLogs"
+    ),
+    (
+    AppServiceAuditLogs
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AppServiceAuditLogs"
+    ),
+    (
+    W3CIISLog
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "W3CIISLog"
+    ),
+    (
+    CommonSecurityLog
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "CommonSecurityLog"
+    ),
+    (
+    StorageBlobLogs
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "StorageBlobLogs"
+    ),
+    (
+    StorageFileLogs
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "StorageFileLogs"
+    ),
+    (
+    ADFPipelineRun
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "ADFPipelineRun"
+    ),
+    (
+    ADFActivityRun
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "ADFActivityRun"
+    ),
+    (
+    OfficeActivity
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "OfficeActivity"
+    ),
+    (
+    DeviceProcessEvents
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "DeviceProcessEvents"
+    ),
+    (
+    DeviceNetworkEvents
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "DeviceNetworkEvents"
+    ),
+    (
+    DeviceFileEvents
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "DeviceFileEvents"
+    ),
+    (
+    DeviceRegistryEvents
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "DeviceRegistryEvents"
+    ),
+    (
+    DeviceEvents
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "DeviceEvents"
+    ),
+    (
+    DeviceLogonEvents
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "DeviceLogonEvents"
+    ),
+    (
+    DeviceInfo
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "DeviceInfo"
+    ),
+    (
+    SecurityEvent
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "SecurityEvent"
+    ),
+    (
+    Event
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "Event"
+    ),
+    (
+    Syslog
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "Syslog"
+    ),
+    (
+    DnsEvents
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "DnsEvents"
+    ),
+    (
+    ASimDnsActivityLogs
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "ASimDnsActivityLogs"
+    ),
+    (
+    AZFWApplicationRule
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AZFWApplicationRule"
+    ),
+    (
+    SecurityAlert
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "SecurityAlert"
+    ),
+    (
+    CopilotActivity
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "CopilotActivity"
+    ),
+    (
+    AWSCloudTrail
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AWSCloudTrail"
+    ),
+    (
+    AgentsInfo
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AgentsInfo"
+    ),
+    (
+    AADAgentRiskEvents
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AADAgentRiskEvents"
+    ),
+    (
+    AADRiskyAgents
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AADRiskyAgents"
+    ),
+    (
+    AzureDevOpsAuditing
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AzureDevOpsAuditing"
+    ),
+    (
+    AADRiskyServicePrincipals
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AADRiskyServicePrincipals"
+    ),
+    (
+    AADServicePrincipalRiskEvents
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AADServicePrincipalRiskEvents"
+    ),
+    (
+    OAuthAppInfo
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "OAuthAppInfo"
+    ),
+    (
+    GitHubAuditLogPolling_CL
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "GitHubAuditLogPolling_CL"
+    ),
+    (
+    GitHubAuditLogsV2_CL
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "GitHubAuditLogsV2_CL"
+    ),
+    (
+    GitHubAuditLogsV3_CL
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "GitHubAuditLogsV3_CL"
+    ),
+    (
+    AKSAudit
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AKSAudit"
+    ),
+    (
+    AKSAuditAdmin
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AKSAuditAdmin"
+    );
+let Cov = Expected
+| join kind=leftouter Seen on TableName
+| extend CoveragePct = min_of(tolong(100), tolong(round(100.0 * coalesce(DaysInRange, 0) / WindowDays, 0)))
+| extend Coverage = case(isnull(FirstEvent), "Not ingested", RowsInRange == 0, "Partial: no rows in the selected range", FirstEvent > _s + 1d, "Partial: first event is later than the start of the range", LastEvent < _e - 2d, "Partial: no events in the last two days of the range", "Covered")
+| extend RetentionNote = case(isnull(FirstEvent), "Cannot be determined: no rows", FirstEvent > _s + 1d, "Earliest retained event is inside the range: retention is shorter than the range, or ingestion started late", RowsInBaseline == 0, "No rows in the baseline window: baseline comparisons on this table are not reliable", "Rows present back into the baseline window");
+Cov
+| extend TierOrder = case(Tier == "Core", 1, Tier == "High value", 2, Tier == "Supporting", 3, 4)
+| project TierOrder, Coverage, Table = TableName, Tier, Plane, Enables, ["Rows In Range"] = coalesce(RowsInRange, 0), ["Days With Data"] = coalesce(DaysInRange, 0), ["Coverage Pct"] = CoveragePct, ["Rows In Baseline Window"] = coalesce(RowsInBaseline, 0), ["First Event (UTC)"] = format_datetime(FirstEvent, "yyyy-MM-dd HH:mm:ss"), ["Last Event (UTC)"] = format_datetime(LastEvent, "yyyy-MM-dd HH:mm:ss"), ["Retention Note"] = RetentionNote
+| sort by TierOrder asc, Coverage desc, Table asc
+| project-away TierOrder

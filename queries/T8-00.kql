@@ -1,0 +1,22 @@
+// HUNT: T8-00 Values loaded on this tab
+// MITRE ATT&CK: T1078, T1071
+// PURPOSE: Shows which values the grids below are using and where they came from.
+// IOC-DRIVEN
+// TABLES: none (reads parameters only)
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let _typed = trim(@"\s+", "{FocusValues:escapejson}");
+let _mode = "{SweepScope}";
+let _own = iff(_mode == "reported", "", strcat_array(array_concat(_arr(_i.ip), _arr(_i.app), _arr(_i.acct), _arr(_i.tok)), "\n"));
+let _rep = iff(_mode == "suspect", "", "{ReportedInfraIPs:escapejson}");
+let _pvRaw = tolower(replace_regex(replace_regex(replace_regex(iff(isnotempty(_typed), _typed, strcat(_own, "\n", _rep)), @"\[\.\]|\(\.\)|\[dot\]|\(dot\)", "."), @"\[:\]", ":"), @"(?i)\bhxxp", "http"));
+let PV = set_difference(coalesce(extract_all(@"([^,;|\s""]+)", _pvRaw), dynamic([])), pack_array("none", "null", "-"));
+let _pvNorm = replace_regex(strcat(" ", _pvRaw, " "), @"[\s,;|\[\]]+", "  ");
+let PVv4 = coalesce(extract_all(@"(?:^|[^0-9.])((?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){3}/(?:3[0-2]|[12]?[0-9]))(?:$|[^0-9])", _pvNorm), dynamic([]));
+let PVv6 = coalesce(extract_all(@"\s((?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?)/(?:12[0-8]|1[01][0-9]|[1-9]?[0-9]))\s", _pvNorm), dynamic([]));
+let HasPV = array_length(PV) > 0;
+let _pvRange = (ip:string) { isnotempty(ip) and ((array_length(PVv4) > 0 and coalesce(ipv4_is_in_any_range(ip, PVv4), false)) or (array_length(PVv6) > 0 and coalesce(ipv6_is_in_any_range(ip, PVv6), false))) };
+print TakenFrom = case(isnotempty(_typed), "Investigate values parameter", _mode == "reported", "Publicly reported infrastructure only", _mode == "suspect", "Suspect parameters", "Suspect parameters and publicly reported infrastructure"), ValueCount = array_length(PV), LoadedValues = iff(HasPV, strcat_array(PV, ", "), "None. Fill in the suspect parameters or type a value into Investigate values."), Ranges = strcat_array(array_concat(PVv4, PVv6), ", ")
+| project ["Taken From"] = TakenFrom, ["Value Count"] = ValueCount, ["Loaded Values"] = LoadedValues, ["CIDR Ranges Matched By Range"] = Ranges

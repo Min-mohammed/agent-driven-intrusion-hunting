@@ -1,0 +1,6 @@
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _ex = replace_regex(strcat(" ", tolower(replace_regex(replace_regex(replace_regex("{ExcludeIPs:escapejson}", @"\[\.\]|\(\.\)|\[dot\]|\(dot\)", "."), @"\[:\]", ":"), @"(?i)\bhxxp", "http")), " "), @"[\s,;|\[\]]+", "  ");
+print v = tostring(bag_pack(
+    "exv4", _arr(extract_all(@"(?:^|[^0-9.])((?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){3}(?:/(?:3[0-2]|[12]?[0-9]))?)(?:$|[^0-9./])", _ex)),
+    "exv6", _arr(extract_all(@"\s((?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?)(?:/(?:12[0-8]|1[01][0-9]|[1-9]?[0-9]))?)\s", _ex)),
+    "exid", _arr(extract_all(@"([^,;|\s""]+)", tolower("{ExcludeIdentities:escapejson}")))))

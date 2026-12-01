@@ -1,0 +1,47 @@
+// HUNT: T11-01 One identity sweeping secrets, identity configuration or buckets within 10 minutes
+// MITRE ATT&CK: T1555.006, T1087.004, T1580, T1619
+// PURPOSE: Identities that read many distinct secrets or parameters, made many distinct identity discovery calls, or touched many buckets inside a 10-minute window.
+// FINGERPRINT
+// TABLES: AWSCloudTrail
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let AwsSecretsMin = coalesce(toint("{AwsSecretsMin}"), 10);
+let AwsDiscoveryMin = coalesce(toint("{AwsDiscoveryMin}"), 10);
+let AwsBucketsMin = coalesce(toint("{AwsBucketsMin}"), 15);
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Identity:string, IP:string, UA:string, Src:string, Name:string, Err:string, Req:string, Account:string, EventId:string)[]),
+    (
+    AWSCloudTrail
+    | where TimeGenerated between (_s .. _e)
+    | where EventSource in ("secretsmanager.amazonaws.com", "ssm.amazonaws.com", "iam.amazonaws.com", "sts.amazonaws.com", "s3.amazonaws.com")
+    | where EventName in ("GetSecretValue", "BatchGetSecretValue", "GetParameter", "GetParameters", "GetParametersByPath", "GetCallerIdentity", "SimulatePrincipalPolicy", "ListBuckets", "ListObjects", "ListObjectsV2") or (EventSource == "iam.amazonaws.com" and (EventName startswith "List" or EventName startswith "Get")) or (EventSource == "s3.amazonaws.com" and EventName startswith "GetBucket")
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(SourceIpAddress))
+    | where array_length(ExIds) == 0 or not(tolower(UserIdentityArn) in (ExIds) or tolower(UserIdentityUserName) in (ExIds) or tolower(UserIdentityAccessKeyId) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(SourceIpAddress) or (array_length(IocIds) > 0 and (tolower(UserIdentityArn) in (IocIds) or tolower(UserIdentityUserName) in (IocIds) or tolower(UserIdentityAccessKeyId) in (IocIds)))
+    | project TimeGenerated, Identity = tostring(UserIdentityArn), IP = tostring(SourceIpAddress), UA = tostring(UserAgent), Src = tostring(EventSource), Name = tostring(EventName), Err = tostring(ErrorCode), Req = tostring(RequestParameters), Account = tostring(RecipientAccountId), EventId = tostring(AwsEventId)
+    )
+| extend Class = case(Src in ("secretsmanager.amazonaws.com", "ssm.amazonaws.com"), "Secrets and parameters", Src in ("iam.amazonaws.com", "sts.amazonaws.com"), "Identity discovery", "Buckets"), R = parse_json(Req)
+| extend Obj = case(Class == "Secrets and parameters", tostring(coalesce(R.secretId, R.name, R.path, R.names, R.secretIdList)), Class == "Buckets", tostring(R.bucketName), Name)
+| extend Obj = iff(isempty(Obj), substring(Req, 0, 120), Obj)
+| summarize Distinct = dcount(Obj), Calls = count(), Failed = countif(isnotempty(Err)), IPs = strcat_array(make_set(IP, 5), ", "), UAs = strcat_array(make_set(UA, 3), " | "), Sample = strcat_array(make_set(Obj, 20), ", "), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Identity, Account, Class, bin(TimeGenerated, 10m)
+| where (Class == "Secrets and parameters" and Distinct >= AwsSecretsMin) or (Class == "Identity discovery" and Distinct >= AwsDiscoveryMin) or (Class == "Buckets" and Distinct >= AwsBucketsMin)
+| summarize Windows = count(), Calls = sum(Calls), Failed = sum(Failed), FirstSeen = min(FirstSeen), LastSeen = max(LastSeen), arg_max(Distinct, IPs, UAs, Sample) by Identity, Account, Class
+| project Identity, ["Account ID"] = Account, Pattern = Class, ["Windows Over Threshold"] = Windows, ["Peak Distinct In 10 Minutes"] = Distinct, Calls, ["Failed Or Denied"] = Failed, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["Source Addresses In Peak Window"] = IPs, ["User Agents In Peak Window"] = UAs, ["First 20 Objects Or Calls In Peak Window"] = Sample
+| extend Severity = iff(Pattern startswith "Secrets" or ["Failed Or Denied"] > 0, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Peak Distinct In 10 Minutes"] desc
+| project-reorder Severity
+| take 100

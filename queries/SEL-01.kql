@@ -1,0 +1,197 @@
+// HUNT: SEL-01 Timeline for the selected row: hourly roll-up across web, sign-in, directory, Graph, Azure, Key Vault, storage, Microsoft 365 and endpoint logs
+// MITRE ATT&CK: T1078, T1071
+// PURPOSE: Hourly roll-up of every event that carries the key value of the row selected on this tab.
+// IOC-DRIVEN
+// TABLES: AzureDiagnostics, AGWAccessLogs, AppServiceHTTPLogs, W3CIISLog, SigninLogs, AADNonInteractiveUserSignInLogs, AADServicePrincipalSignInLogs, AADManagedIdentitySignInLogs, ADFSSignInLogs, AuditLogs, MicrosoftGraphActivityLogs, AzureActivity, AZKVAuditLogs, StorageBlobLogs, StorageFileLogs, OfficeActivity, DeviceNetworkEvents, DeviceLogonEvents, DeviceProcessEvents, SecurityEvent, CommonSecurityLog, DnsEvents, AppServiceAuditLogs, AWSCloudTrail, SecurityAlert
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let _pvRaw = tolower(replace_regex(replace_regex(replace_regex("{Sel:escapejson}", @"\[\.\]|\(\.\)|\[dot\]|\(dot\)", "."), @"\[:\]", ":"), @"(?i)\bhxxp", "http"));
+let PV = set_difference(coalesce(extract_all(@"([^,;|\s""]+)", _pvRaw), dynamic([])), pack_array("none", "null", "-"));
+let _pvNorm = replace_regex(strcat(" ", _pvRaw, " "), @"[\s,;|\[\]]+", "  ");
+let PVv4 = coalesce(extract_all(@"(?:^|[^0-9.])((?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){3}/(?:3[0-2]|[12]?[0-9]))(?:$|[^0-9])", _pvNorm), dynamic([]));
+let PVv6 = coalesce(extract_all(@"\s((?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?)/(?:12[0-8]|1[01][0-9]|[1-9]?[0-9]))\s", _pvNorm), dynamic([]));
+let HasPV = array_length(PV) > 0;
+let _pvRange = (ip:string) { isnotempty(ip) and ((array_length(PVv4) > 0 and coalesce(ipv4_is_in_any_range(ip, PVv4), false)) or (array_length(PVv6) > 0 and coalesce(ipv6_is_in_any_range(ip, PVv6), false))) };
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Source:string, IP:string, Identity:string, Action:string, Result:string, Target:string)[]),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime, rSrc:string, rIp:string, rSock:string, rHost:string, rUrl:string, rMethod:string, rStatus:string)[]),
+        (
+        AzureDiagnostics
+        | where TimeGenerated between (_s .. _e)
+        | where Category in~ ("FrontDoorAccessLog", "FrontdoorAccessLog")
+        | extend rSrc = "Front Door access log", rIp = coalesce(tostring(column_ifexists("clientIp_s", "")), tostring(column_ifexists("clientIP_s", ""))), rSock = coalesce(tostring(column_ifexists("socketIp_s", "")), tostring(column_ifexists("socketIP_s", ""))), rHost = coalesce(tostring(column_ifexists("hostName_s", "")), tostring(column_ifexists("host_s", ""))), rUrl = tostring(column_ifexists("requestUri_s", "")), rMethod = tostring(column_ifexists("httpMethod_s", "")), rStatus = coalesce(tostring(column_ifexists("httpStatusCode_s", "")), tostring(column_ifexists("httpStatusCode_d", "")))
+        | where HasPV and ((rIp in~ (PV) or _pvRange(rIp)) or (rSock in~ (PV) or _pvRange(rSock)) or rHost in~ (PV))
+        | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rMethod, rStatus
+        ),
+        (
+        AzureDiagnostics
+        | where TimeGenerated between (_s .. _e)
+        | where Category =~ "ApplicationGatewayAccessLog"
+        | extend rSrc = "Application Gateway access log (AzureDiagnostics)", rIp = coalesce(tostring(column_ifexists("clientIP_s", "")), tostring(column_ifexists("clientIp_s", ""))), rSock = "", rHost = coalesce(tostring(column_ifexists("originalHost_s", "")), tostring(column_ifexists("host_s", ""))), rUrl = tostring(column_ifexists("requestUri_s", "")), rMethod = tostring(column_ifexists("httpMethod_s", "")), rStatus = tostring(column_ifexists("httpStatus_d", ""))
+        | where HasPV and ((rIp in~ (PV) or _pvRange(rIp)) or (rSock in~ (PV) or _pvRange(rSock)) or rHost in~ (PV))
+        | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rMethod, rStatus
+        ),
+        (
+        AGWAccessLogs
+        | where TimeGenerated between (_s .. _e)
+        | extend rSrc = "Application Gateway access log (AGWAccessLogs)", rIp = ClientIp, rSock = "", rHost = coalesce(OriginalHost, Host), rUrl = RequestUri, rMethod = HttpMethod, rStatus = tostring(HttpStatus)
+        | where HasPV and ((rIp in~ (PV) or _pvRange(rIp)) or (rSock in~ (PV) or _pvRange(rSock)) or rHost in~ (PV))
+        | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rMethod, rStatus
+        ),
+        (
+        AppServiceHTTPLogs
+        | where TimeGenerated between (_s .. _e)
+        | extend rSrc = "App Service HTTP log", rIp = CIp, rSock = "", rHost = CsHost, rUrl = CsUriStem, rMethod = CsMethod, rStatus = tostring(ScStatus)
+        | where HasPV and ((rIp in~ (PV) or _pvRange(rIp)) or (rSock in~ (PV) or _pvRange(rSock)) or rHost in~ (PV))
+        | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rMethod, rStatus
+        ),
+        (
+        W3CIISLog
+        | where TimeGenerated between (_s .. _e)
+        | extend rSrc = "IIS log", rIp = cIP, rSock = "", rHost = csHost, rUrl = csUriStem, rMethod = csMethod, rStatus = scStatus
+        | where HasPV and ((rIp in~ (PV) or _pvRange(rIp)) or (rSock in~ (PV) or _pvRange(rSock)) or rHost in~ (PV))
+        | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rMethod, rStatus
+        )
+    | project TimeGenerated, Source = strcat("Web: ", rSrc), IP = iff(isnotempty(rSock), rSock, rIp), Identity = "", Action = strcat(toupper(rMethod), " ", tostring(extract(@"^(?:https?://[^/?]+)?([^?]*)", 1, rUrl))), Result = tostring(toint(todouble(rStatus))), Target = tolower(rHost)
+    ),
+    (
+    SigninLogs
+    | where TimeGenerated between (_s .. _e)
+    | where HasPV and ((IPAddress in~ (PV) or _pvRange(IPAddress)) or UserPrincipalName in~ (PV) or UserId in~ (PV) or AppId in~ (PV) or UniqueTokenIdentifier in~ (PV) or Id in~ (PV) or SessionId in~ (PV))
+    | project TimeGenerated, Source = "Entra interactive sign-in", IP = tostring(IPAddress), Identity = tostring(UserPrincipalName), Action = strcat("Sign-in to ", AppDisplayName), Result = tostring(ResultType), Target = tostring(ResourceDisplayName)
+    ),
+    (
+    AADNonInteractiveUserSignInLogs
+    | where TimeGenerated between (_s .. _e)
+    | where HasPV and ((IPAddress in~ (PV) or _pvRange(IPAddress)) or UserPrincipalName in~ (PV) or UserId in~ (PV) or AppId in~ (PV) or UniqueTokenIdentifier in~ (PV) or Id in~ (PV) or SessionId in~ (PV))
+    | project TimeGenerated, Source = "Entra non-interactive sign-in", IP = tostring(IPAddress), Identity = tostring(UserPrincipalName), Action = strcat("Sign-in to ", AppDisplayName), Result = tostring(ResultType), Target = tostring(ResourceDisplayName)
+    ),
+    (
+    AADServicePrincipalSignInLogs
+    | where TimeGenerated between (_s .. _e)
+    | where HasPV and ((IPAddress in~ (PV) or _pvRange(IPAddress)) or AppId in~ (PV) or ServicePrincipalId in~ (PV) or UniqueTokenIdentifier in~ (PV) or Id in~ (PV) or ServicePrincipalCredentialKeyId in~ (PV))
+    | project TimeGenerated, Source = "Entra service principal sign-in", IP = tostring(IPAddress), Identity = strcat(ServicePrincipalName, " (", AppId, ")"), Action = strcat("Token for ", ResourceDisplayName), Result = tostring(ResultType), Target = tostring(ResourceDisplayName)
+    ),
+    (
+    AADManagedIdentitySignInLogs
+    | where TimeGenerated between (_s .. _e)
+    | where HasPV and ((IPAddress in~ (PV) or _pvRange(IPAddress)) or AppId in~ (PV) or ServicePrincipalId in~ (PV) or UniqueTokenIdentifier in~ (PV) or Id in~ (PV))
+    | project TimeGenerated, Source = "Entra managed identity sign-in", IP = tostring(IPAddress), Identity = strcat(ServicePrincipalName, " (", AppId, ")"), Action = strcat("Token for ", ResourceDisplayName), Result = tostring(ResultType), Target = tostring(ResourceDisplayName)
+    ),
+    (
+    ADFSSignInLogs
+    | where TimeGenerated between (_s .. _e)
+    | where HasPV and ((IPAddress in~ (PV) or _pvRange(IPAddress)) or UserPrincipalName in~ (PV) or UserId in~ (PV) or UniqueTokenIdentifier in~ (PV))
+    | project TimeGenerated, Source = "AD FS sign-in", IP = tostring(IPAddress), Identity = tostring(UserPrincipalName), Action = strcat("Sign-in to ", AppDisplayName), Result = tostring(ResultType), Target = tostring(ResourceDisplayName)
+    ),
+    (
+    AuditLogs
+    | where TimeGenerated between (_s .. _e)
+    | where HasPV and (tostring(InitiatedBy) has_any (PV) or tostring(TargetResources) has_any (PV))
+    | project TimeGenerated, Source = "Entra audit", IP = tostring(coalesce(InitiatedBy.user.ipAddress, InitiatedBy.app.ipAddress)), Identity = tostring(coalesce(InitiatedBy.user.userPrincipalName, InitiatedBy.app.displayName)), Action = tostring(OperationName), Result = tostring(Result), Target = tostring(TargetResources[0].displayName)
+    ),
+    (
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated between (_s .. _e)
+    | where HasPV and ((IPAddress in~ (PV) or _pvRange(IPAddress)) or AppId in~ (PV) or ServicePrincipalId in~ (PV) or UserId in~ (PV) or SignInActivityId in~ (PV) or UniqueTokenId in~ (PV))
+    | project TimeGenerated, Source = "Microsoft Graph request", IP = tostring(IPAddress), Identity = tostring(coalesce(ServicePrincipalId, UserId)), Action = strcat(RequestMethod, " ", tostring(split(RequestUri, "?")[0])), Result = tostring(ResponseStatusCode), Target = tostring(AppId)
+    ),
+    (
+    AzureActivity
+    | where TimeGenerated between (_s .. _e)
+    | where HasPV and ((CallerIpAddress in~ (PV) or _pvRange(CallerIpAddress)) or Caller in~ (PV) or Claims has_any (PV) or _ResourceId has_any (PV))
+    | project TimeGenerated, Source = "Azure control plane", IP = tostring(CallerIpAddress), Identity = tostring(Caller), Action = tostring(OperationNameValue), Result = tostring(ActivityStatusValue), Target = tostring(_ResourceId)
+    ),
+    (
+    AzureDiagnostics
+    | where TimeGenerated between (_s .. _e)
+    | where ResourceProvider =~ "MICROSOFT.KEYVAULT"
+    | extend kvApp = tostring(column_ifexists("identity_claim_appid_g", "")), kvOid = tostring(column_ifexists("identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g", "")), kvUpn = tostring(column_ifexists("identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s", ""))
+    | where HasPV and ((CallerIPAddress in~ (PV) or _pvRange(CallerIPAddress)) or kvApp in~ (PV) or kvOid in~ (PV) or kvUpn in~ (PV) or Resource in~ (PV))
+    | project TimeGenerated, Source = "Key Vault data plane", IP = tostring(CallerIPAddress), Identity = coalesce(kvUpn, kvApp, kvOid), Action = tostring(OperationName), Result = tostring(ResultSignature), Target = tostring(Resource)
+    ),
+    (
+    AZKVAuditLogs
+    | where TimeGenerated between (_s .. _e)
+    | where HasPV and ((CallerIpAddress in~ (PV) or _pvRange(CallerIpAddress)) or tostring(Identity) has_any (PV) or _ResourceId has_any (PV))
+    | project TimeGenerated, Source = "Key Vault data plane", IP = tostring(CallerIpAddress), Identity = tostring(coalesce(Identity.claim.appid, Identity.claim.oid)), Action = tostring(OperationName), Result = tostring(ResultSignature), Target = tostring(_ResourceId)
+    ),
+    (
+    StorageBlobLogs
+    | where TimeGenerated between (_s .. _e)
+    | where HasPV and ((CallerIpAddress has_any (PV) or _pvRange(iff(CallerIpAddress startswith "[", tostring(extract(@"^\[([^\]]+)\]", 1, CallerIpAddress)), tostring(split(CallerIpAddress, ":")[0])))) or RequesterObjectId in~ (PV) or RequesterAppId in~ (PV) or RequesterUpn in~ (PV) or AccountName in~ (PV))
+    | project TimeGenerated, Source = "Storage blob data plane", IP = iff(CallerIpAddress startswith "[", tostring(extract(@"^\[([^\]]+)\]", 1, CallerIpAddress)), tostring(split(CallerIpAddress, ":")[0])), Identity = coalesce(RequesterUpn, RequesterAppId, RequesterObjectId, AuthenticationType), Action = tostring(OperationName), Result = tostring(StatusText), Target = strcat(AccountName, " ", ObjectKey)
+    ),
+    (
+    StorageFileLogs
+    | where TimeGenerated between (_s .. _e)
+    | where HasPV and ((CallerIpAddress has_any (PV) or _pvRange(iff(CallerIpAddress startswith "[", tostring(extract(@"^\[([^\]]+)\]", 1, CallerIpAddress)), tostring(split(CallerIpAddress, ":")[0])))) or RequesterObjectId in~ (PV) or RequesterAppId in~ (PV) or RequesterUpn in~ (PV) or AccountName in~ (PV))
+    | project TimeGenerated, Source = "Storage file data plane", IP = iff(CallerIpAddress startswith "[", tostring(extract(@"^\[([^\]]+)\]", 1, CallerIpAddress)), tostring(split(CallerIpAddress, ":")[0])), Identity = coalesce(RequesterUpn, RequesterAppId, RequesterObjectId, AuthenticationType), Action = tostring(OperationName), Result = tostring(StatusText), Target = strcat(AccountName, " ", ObjectKey)
+    ),
+    (
+    OfficeActivity
+    | where TimeGenerated between (_s .. _e)
+    | where HasPV and ((ClientIP has_any (PV) or _pvRange(tostring(extract(@"^\[?(\d+\.\d+\.\d+\.\d+|[0-9a-fA-F:]+)\]?", 1, ClientIP)))) or UserId in~ (PV) or AppId in~ (PV) or tostring(AppAccessContext) has_any (PV))
+    | project TimeGenerated, Source = strcat("Microsoft 365 audit: ", OfficeWorkload), IP = tostring(ClientIP), Identity = tostring(UserId), Action = tostring(Operation), Result = tostring(ResultStatus), Target = tostring(coalesce(OfficeObjectId, MailboxOwnerUPN))
+    ),
+    (
+    DeviceNetworkEvents
+    | where TimeGenerated between (_s .. _e)
+    | where HasPV and ((RemoteIP in~ (PV) or _pvRange(RemoteIP)) or RemoteUrl has_any (PV) or DeviceName in~ (PV))
+    | project TimeGenerated, Source = "Endpoint network event", IP = tostring(RemoteIP), Identity = tostring(InitiatingProcessAccountName), Action = strcat(ActionType, " by ", InitiatingProcessFileName), Result = tostring(RemoteUrl), Target = tostring(DeviceName)
+    ),
+    (
+    DeviceLogonEvents
+    | where TimeGenerated between (_s .. _e)
+    | where HasPV and ((RemoteIP in~ (PV) or _pvRange(RemoteIP)) or AccountName in~ (PV) or DeviceName in~ (PV))
+    | project TimeGenerated, Source = "Endpoint logon event", IP = tostring(RemoteIP), Identity = tostring(AccountName), Action = strcat(ActionType, " ", LogonType), Result = tostring(ActionType), Target = tostring(DeviceName)
+    ),
+    (
+    DeviceProcessEvents
+    | where TimeGenerated between (_s .. _e)
+    | where HasPV and (ProcessCommandLine has_any (PV) or AccountName in~ (PV) or DeviceName in~ (PV))
+    | project TimeGenerated, Source = "Endpoint process event", IP = "", Identity = tostring(AccountName), Action = substring(tostring(ProcessCommandLine), 0, 300), Result = tostring(InitiatingProcessFileName), Target = tostring(DeviceName)
+    ),
+    (
+    SecurityEvent
+    | where TimeGenerated between (_s .. _e)
+    | where EventID in (4624, 4625, 4648, 4672, 4720, 4728, 4732, 4756, 4768, 4769, 4776)
+    | where HasPV and ((IpAddress has_any (PV) or _pvRange(IpAddress)) or TargetUserName in~ (PV) or SubjectUserName in~ (PV) or Computer has_any (PV))
+    | project TimeGenerated, Source = "Windows security event", IP = tostring(IpAddress), Identity = tostring(coalesce(TargetUserName, SubjectUserName)), Action = tostring(Activity), Result = tostring(EventID), Target = tostring(Computer)
+    ),
+    (
+    CommonSecurityLog
+    | where TimeGenerated between (_s .. _e)
+    | where HasPV and ((SourceIP in~ (PV) or _pvRange(SourceIP)) or (DestinationIP in~ (PV) or _pvRange(DestinationIP)) or DestinationHostName has_any (PV) or RequestURL has_any (PV))
+    | project TimeGenerated, Source = strcat("CEF: ", DeviceVendor, " ", DeviceProduct), IP = tostring(SourceIP), Identity = tostring(SourceUserName), Action = tostring(Activity), Result = tostring(DeviceAction), Target = tostring(coalesce(DestinationHostName, DestinationIP))
+    ),
+    (
+    DnsEvents
+    | where TimeGenerated between (_s .. _e)
+    | where HasPV and (Name has_any (PV) or (ClientIP in~ (PV) or _pvRange(ClientIP)) or IPAddresses has_any (PV))
+    | project TimeGenerated, Source = "DNS event", IP = tostring(ClientIP), Identity = "", Action = strcat("Query ", Name), Result = tostring(IPAddresses), Target = tostring(Computer)
+    ),
+    (
+    AppServiceAuditLogs
+    | where TimeGenerated between (_s .. _e)
+    | where HasPV and ((UserAddress has_any (PV) or _pvRange(UserAddress)) or User in~ (PV))
+    | project TimeGenerated, Source = "App Service publishing login", IP = tostring(UserAddress), Identity = tostring(User), Action = strcat("Publishing login over ", Protocol), Result = "", Target = tostring(_ResourceId)
+    ),
+    (
+    AWSCloudTrail
+    | where TimeGenerated between (_s .. _e)
+    | where HasPV and (SourceIpAddress in~ (PV) or _pvRange(SourceIpAddress) or UserIdentityArn in~ (PV) or UserIdentityUserName in~ (PV) or UserIdentityAccessKeyId in~ (PV))
+    | project TimeGenerated, Source = "AWS CloudTrail", IP = tostring(SourceIpAddress), Identity = tostring(UserIdentityArn), Action = strcat(EventSource, " ", EventName), Result = tostring(ErrorCode), Target = tostring(RecipientAccountId)
+    ),
+    (
+    SecurityAlert
+    | where TimeGenerated between (_s .. _e)
+    | where HasPV and (Entities has_any (PV) or CompromisedEntity has_any (PV))
+    | project TimeGenerated, Source = strcat("Alert: ", ProviderName), IP = "", Identity = tostring(CompromisedEntity), Action = tostring(AlertName), Result = tostring(AlertSeverity), Target = tostring(CompromisedEntity)
+    )
+| summarize Events = count() by Hour = bin(TimeGenerated, 1h), Source, Identity, IP, Action = substring(Action, 0, 160), Result, Target
+| project ["Hour (UTC)"] = format_datetime(Hour, "yyyy-MM-dd HH:mm:ss"), Source, Identity, ["Source IP"] = IP, Action, Result, Target, Events
+| sort by ["Hour (UTC)"] asc
+| take 2000

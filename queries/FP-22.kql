@@ -1,0 +1,115 @@
+// HUNT: FP-22 Agent page-reader client alongside attack tooling, payloads or enrichment probes from one source
+// MITRE ATT&CK: T1595, T1190, T1071.001
+// PURPOSE: Sources that fetched pages with an AI agent page-reader user agent while also sending attack tooling or exploit payloads to the same host, and GET-only fetch libraries requesting zero static assets paired with a Go enrichment probe.
+// FINGERPRINT
+// TABLES: AzureDiagnostics, AGWAccessLogs, AppServiceHTTPLogs, W3CIISLog, CommonSecurityLog
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocUA = _arr(_i.ua);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let ExposedHosts = _lst(tolower("{ExposedHosts:escapejson}"));
+let WafProducts = _lst("{WafProducts:escapejson}");
+let ReportedInfraIPs = _lst(tolower("{ReportedInfraIPs:escapejson}"));
+let ProxyLeakUserAgents = _lst("{ProxyLeakUserAgents:escapejson}");
+let AgentReaderMarkers = _lst("{AgentReaderMarkers:escapejson}");
+let HasIPs = array_length(SuspectIPs) > 0;
+let HasHosts = array_length(ExposedHosts) > 0;
+let W = materialize(union isfuzzy=true
+    (datatable(TimeGenerated:datetime, rSrc:string, rIp:string, rSock:string, rHost:string, rUrl:string, rQuery:string, rMethod:string, rStatus:string, rBytes:string, rUA:string, rSite:string)[]),
+    (
+    AzureDiagnostics
+    | where TimeGenerated between (_s .. _e)
+    | where Category in~ ("FrontDoorAccessLog", "FrontdoorAccessLog")
+    | extend rSrc = "Front Door access log", rIp = coalesce(tostring(column_ifexists("clientIp_s", "")), tostring(column_ifexists("clientIP_s", ""))), rSock = coalesce(tostring(column_ifexists("socketIp_s", "")), tostring(column_ifexists("socketIP_s", ""))), rHost = coalesce(tostring(column_ifexists("hostName_s", "")), tostring(column_ifexists("host_s", ""))), rUrl = tostring(column_ifexists("requestUri_s", "")), rQuery = "", rMethod = tostring(column_ifexists("httpMethod_s", "")), rStatus = coalesce(tostring(column_ifexists("httpStatusCode_s", "")), tostring(column_ifexists("httpStatusCode_d", ""))), rBytes = coalesce(tostring(column_ifexists("responseBytes_s", "")), tostring(column_ifexists("responseBytes_d", ""))), rUA = tostring(column_ifexists("userAgent_s", "")), rSite = Resource
+    | where isnotempty(rUA) and (rUA has_any (AgentReaderMarkers) or rUA has_any (ProxyLeakUserAgents) or rUA has_any ("Go-http-client", "curl/", "python-requests/", "Python-urllib/", "sqlmap", "nuclei", "Fuzz Faster U Fool", "Nikto", "dirsearch", "WPScan", "katana", "dalfox", "HeadlessChrome") or rUrl has_any ("select", "sleep", "passwd", "script", ".git", ".env", "wp-config", "phpinfo", "extractvalue", "%2e%2e", "..") or rQuery has_any ("select", "sleep", "passwd", "script", ".git", ".env", "wp-config", "phpinfo", "extractvalue", "%2e%2e", ".."))
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    AzureDiagnostics
+    | where TimeGenerated between (_s .. _e)
+    | where Category =~ "ApplicationGatewayAccessLog"
+    | extend rSrc = "Application Gateway access log (AzureDiagnostics)", rIp = coalesce(tostring(column_ifexists("clientIP_s", "")), tostring(column_ifexists("clientIp_s", ""))), rSock = "", rHost = coalesce(tostring(column_ifexists("originalHost_s", "")), tostring(column_ifexists("host_s", ""))), rUrl = tostring(column_ifexists("requestUri_s", "")), rQuery = coalesce(tostring(extract(@"\?(.*)$", 1, tostring(column_ifexists("originalRequestUriWithArgs_s", "")))), tostring(column_ifexists("requestQuery_s", ""))), rMethod = tostring(column_ifexists("httpMethod_s", "")), rStatus = tostring(column_ifexists("httpStatus_d", "")), rBytes = tostring(column_ifexists("sentBytes_d", "")), rUA = tostring(column_ifexists("userAgent_s", "")), rSite = Resource
+    | where isnotempty(rUA) and (rUA has_any (AgentReaderMarkers) or rUA has_any (ProxyLeakUserAgents) or rUA has_any ("Go-http-client", "curl/", "python-requests/", "Python-urllib/", "sqlmap", "nuclei", "Fuzz Faster U Fool", "Nikto", "dirsearch", "WPScan", "katana", "dalfox", "HeadlessChrome") or rUrl has_any ("select", "sleep", "passwd", "script", ".git", ".env", "wp-config", "phpinfo", "extractvalue", "%2e%2e", "..") or rQuery has_any ("select", "sleep", "passwd", "script", ".git", ".env", "wp-config", "phpinfo", "extractvalue", "%2e%2e", ".."))
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    AGWAccessLogs
+    | where TimeGenerated between (_s .. _e)
+    | extend rSrc = "Application Gateway access log (AGWAccessLogs)", rIp = ClientIp, rSock = "", rHost = coalesce(OriginalHost, Host), rUrl = RequestUri, rQuery = coalesce(tostring(extract(@"\?(.*)$", 1, OriginalRequestUriWithArgs)), RequestQuery), rMethod = HttpMethod, rStatus = tostring(HttpStatus), rBytes = tostring(SentBytes), rUA = UserAgent, rSite = _ResourceId
+    | where isnotempty(rUA) and (rUA has_any (AgentReaderMarkers) or rUA has_any (ProxyLeakUserAgents) or rUA has_any ("Go-http-client", "curl/", "python-requests/", "Python-urllib/", "sqlmap", "nuclei", "Fuzz Faster U Fool", "Nikto", "dirsearch", "WPScan", "katana", "dalfox", "HeadlessChrome") or rUrl has_any ("select", "sleep", "passwd", "script", ".git", ".env", "wp-config", "phpinfo", "extractvalue", "%2e%2e", "..") or rQuery has_any ("select", "sleep", "passwd", "script", ".git", ".env", "wp-config", "phpinfo", "extractvalue", "%2e%2e", ".."))
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    AppServiceHTTPLogs
+    | where TimeGenerated between (_s .. _e)
+    | extend rSrc = "App Service HTTP log", rIp = CIp, rSock = "", rHost = CsHost, rUrl = CsUriStem, rQuery = CsUriQuery, rMethod = CsMethod, rStatus = tostring(ScStatus), rBytes = tostring(ScBytes), rUA = UserAgent, rSite = _ResourceId
+    | where isnotempty(rUA) and (rUA has_any (AgentReaderMarkers) or rUA has_any (ProxyLeakUserAgents) or rUA has_any ("Go-http-client", "curl/", "python-requests/", "Python-urllib/", "sqlmap", "nuclei", "Fuzz Faster U Fool", "Nikto", "dirsearch", "WPScan", "katana", "dalfox", "HeadlessChrome") or rUrl has_any ("select", "sleep", "passwd", "script", ".git", ".env", "wp-config", "phpinfo", "extractvalue", "%2e%2e", "..") or rQuery has_any ("select", "sleep", "passwd", "script", ".git", ".env", "wp-config", "phpinfo", "extractvalue", "%2e%2e", ".."))
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    W3CIISLog
+    | where TimeGenerated between (_s .. _e)
+    | extend rSrc = "IIS log", rIp = cIP, rSock = "", rHost = csHost, rUrl = csUriStem, rQuery = csUriQuery, rMethod = csMethod, rStatus = scStatus, rBytes = tostring(scBytes), rUA = csUserAgent, rSite = Computer
+    | where isnotempty(rUA) and (rUA has_any (AgentReaderMarkers) or rUA has_any (ProxyLeakUserAgents) or rUA has_any ("Go-http-client", "curl/", "python-requests/", "Python-urllib/", "sqlmap", "nuclei", "Fuzz Faster U Fool", "Nikto", "dirsearch", "WPScan", "katana", "dalfox", "HeadlessChrome") or rUrl has_any ("select", "sleep", "passwd", "script", ".git", ".env", "wp-config", "phpinfo", "extractvalue", "%2e%2e", "..") or rQuery has_any ("select", "sleep", "passwd", "script", ".git", ".env", "wp-config", "phpinfo", "extractvalue", "%2e%2e", ".."))
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    ),
+    (
+    CommonSecurityLog
+    | where TimeGenerated between (_s .. _e)
+    | where isnotempty(RequestURL)
+    | where DeviceProduct has_any (WafProducts) or DeviceVendor has_any (WafProducts)
+    | extend rSrc = strcat("CEF: ", DeviceVendor, " ", DeviceProduct), rIp = SourceIP, rSock = "", rHost = DestinationHostName, rUrl = RequestURL, rQuery = "", rMethod = RequestMethod, rStatus = EventOutcome, rBytes = tostring(SentBytes), rUA = RequestClientApplication, rSite = Computer
+    | where isnotempty(rUA) and (rUA has_any (AgentReaderMarkers) or rUA has_any (ProxyLeakUserAgents) or rUA has_any ("Go-http-client", "curl/", "python-requests/", "Python-urllib/", "sqlmap", "nuclei", "Fuzz Faster U Fool", "Nikto", "dirsearch", "WPScan", "katana", "dalfox", "HeadlessChrome") or rUrl has_any ("select", "sleep", "passwd", "script", ".git", ".env", "wp-config", "phpinfo", "extractvalue", "%2e%2e", "..") or rQuery has_any ("select", "sleep", "passwd", "script", ".git", ".env", "wp-config", "phpinfo", "extractvalue", "%2e%2e", ".."))
+    | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
+    )
+| where not(HasHosts) or tolower(rHost) in (ExposedHosts)
+| where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(iff(isnotempty(rSock), rSock, rIp)))
+| where not(IocFilter) or TimeGenerated < _s or _isIocIP(iff(isnotempty(rSock), rSock, rIp)) or (array_length(IocUA) > 0 and rUA has_any (IocUA))
+| extend UriPath = tostring(extract(@"^(?:https?://[^/?]+)?([^?]*)", 1, rUrl)), UriQuery = iff(isnotempty(rQuery), rQuery, tostring(extract(@"\?(.*)$", 1, rUrl)))
+| project TimeGenerated, LogSource = rSrc, ClientIp = rIp, SocketIp = rSock, SrcIp = iff(isnotempty(rSock), rSock, rIp), Host = tolower(rHost), UriPath, UriQuery, Method = toupper(rMethod), Status = toint(todouble(rStatus)), ResponseBytes = tolong(todouble(rBytes)), UserAgent = rUA, Site = rSite
+| where isnotempty(SrcIp) and isnotempty(UserAgent)
+| extend UA = replace_string(UserAgent, "+", " "), FullUrl = iff(isempty(UriQuery), UriPath, strcat(UriPath, "?", UriQuery)), LowPath = tolower(UriPath));
+let Readers = W
+| where UA has_any (AgentReaderMarkers)
+| summarize ReaderReqs = count(), ReaderUA = take_any(UA), ReaderFirst = min(TimeGenerated), ReaderLast = max(TimeGenerated) by SrcIp, Host;
+let AttackSide = W
+| where not(UA has_any (AgentReaderMarkers))
+| extend Tool = case(UA startswith "curl/", "curl", UA startswith "python-requests/" or UA startswith "Python-urllib/", "python", UA has_any ("sqlmap", "nuclei", "Fuzz Faster U Fool", "Nikto", "dirsearch", "WPScan", "katana", "dalfox"), "scanner", UA has "HeadlessChrome", "headless browser", "")
+| extend Payload = FullUrl matches regex @"(?i)(union(\s|\+|%20)+select|sleep\(|extractvalue|\.\./|%2e%2e|/etc/passwd|<script|%3cscript|\$\x7b|\x7b\x7b|/\.git/|/\.env|wp-config|phpinfo)"
+| where isnotempty(Tool) or Payload
+| summarize AttackReqs = count(), Tools = make_set_if(Tool, isnotempty(Tool), 6), PayloadHits = countif(Payload), SampleUrls = make_set(substring(FullUrl, 0, 200), 8), AFirst = min(TimeGenerated), ALast = max(TimeGenerated) by SrcIp, Host;
+let PairA = Readers
+| join kind=inner AttackSide on SrcIp, Host
+| project SrcIp, Host, Pattern = "Agent page reader alongside attack traffic", ReaderUA, ReaderReqs, SecondReqs = AttackReqs, PayloadHits, Tools = strcat_array(Tools, ", "), Samples = strcat_array(SampleUrls, " | "), FirstSeen = min_of(ReaderFirst, AFirst), LastSeen = max_of(ReaderLast, ALast);
+let FetchLib = W
+| where UA has_any (ProxyLeakUserAgents)
+| summarize FetchReqs = count(), StaticHits = countif(LowPath has_any (".js", ".mjs", ".css", ".map", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".wasm", ".mp4", ".webm", ".mp3")), Methods = make_set(Method, 4), FetchPaths = make_set(UriPath, 10), FFirst = min(TimeGenerated), FLast = max(TimeGenerated), ReaderUA = take_any(UA) by SrcIp, Host
+| where StaticHits == 0 and array_length(Methods) == 1 and set_has_element(Methods, "GET");
+let GoProbe = W
+| where UA == "Go-http-client/1.1" and Method == "GET"
+| summarize GoReqs = count(), GoFirst = min(TimeGenerated), GoLast = max(TimeGenerated) by SrcIp, Host;
+let PairB = FetchLib
+| join kind=inner GoProbe on SrcIp, Host
+| where GoFirst between (FFirst - 30m .. FLast + 30m)
+| project SrcIp, Host, Pattern = "Fetch library plus Go enrichment probe", ReaderUA, ReaderReqs = FetchReqs, SecondReqs = GoReqs, PayloadHits = tolong(0), Tools = "Go-http-client/1.1", Samples = strcat_array(FetchPaths, " | "), FirstSeen = min_of(FFirst, GoFirst), LastSeen = max_of(FLast, GoLast);
+union PairA, PairB
+| extend Suspect = (HasIPs and (tolower(SrcIp) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(SrcIp, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(SrcIp, SuspectV6), false))))) or (array_length(ReportedInfraIPs) > 0 and tolower(SrcIp) in (ReportedInfraIPs))
+| project ["Source IP"] = SrcIp, Host, Pattern, ["Reader Client"] = ReaderUA, ["Reader Requests"] = ReaderReqs, ["Paired Requests"] = SecondReqs, ["Payload Hits"] = PayloadHits, ["Paired Tools"] = Tools, ["Matches Suspect Or Reported List"] = Suspect, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 8 Sample URLs"] = Samples
+| extend Severity = case(["Matches Suspect Or Reported List"] == true or ["Payload Hits"] > 0 or Pattern startswith "Fetch library plus", "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Payload Hits"] desc, ["Paired Requests"] desc
+| project-reorder Severity
+| extend ["Matches Suspect Or Reported List"] = iff(["Matches Suspect Or Reported List"] == true, "Yes", "No")
+| take 100

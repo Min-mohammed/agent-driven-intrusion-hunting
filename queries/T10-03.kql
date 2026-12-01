@@ -1,0 +1,25 @@
+// HUNT: T10-03 Agent instruction and configuration files written
+// MITRE ATT&CK: T1546, T1554, T1059
+// PURPOSE: Creation or modification of files that instruct or configure agent runtimes, by device, path and writing process.
+// FINGERPRINT
+// TABLES: DeviceFileEvents
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let ApprovedAiHosts = _lst(tolower("{ApprovedAiHosts:escapejson}"));
+let AgentFileMarkers = _lst("{AgentFileMarkers:escapejson}");
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Host:string, Path:string, FileName:string, Action:string, Process:string, Account:string, Sha256:string)[]),
+    (
+    DeviceFileEvents
+    | where TimeGenerated between (_s .. _e)
+    | where FileName has_any (AgentFileMarkers) or FolderPath has_any (AgentFileMarkers)
+    | where ActionType in ("FileCreated", "FileModified", "FileRenamed")
+    | project TimeGenerated, Host = tostring(DeviceName), Path = tostring(FolderPath), FileName = tostring(FileName), Action = tostring(ActionType), Process = tolower(tostring(InitiatingProcessFileName)), Account = tostring(InitiatingProcessAccountName), Sha256 = tostring(SHA256)
+    )
+| where not(tolower(Host) has_any (ApprovedAiHosts))
+| summarize Events = count(), Actions = make_set(Action, 3), Hashes = make_set(Sha256, 5), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Host, Path, FileName, Process, Account
+| project Host, File = FileName, Path, ["Written By Process"] = Process, Account, Events, Actions = strcat_array(Actions, ", "), ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 5 SHA256"] = strcat_array(Hashes, ", ")
+| sort by ["First Seen (UTC)"] asc
+| take 200

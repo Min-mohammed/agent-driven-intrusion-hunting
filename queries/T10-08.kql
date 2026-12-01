@@ -1,0 +1,22 @@
+// HUNT: T10-08 AI agent inventory and risky configuration (AgentsInfo)
+// MITRE ATT&CK: T1078.004, T1098
+// PURPOSE: Latest record per agent with owners, sharing, tools, MCP servers, data sources and permissions, and the configuration concerns found.
+// POSTURE
+// TABLES: AgentsInfo
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let _b = _s - coalesce(toint("{BaselineDays}"), 30) * 1d;
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, AgentId:string, Name:string, Platform:string, EntraAgentID:string, PublishedStatus:string, LifecycleStatus:string, Model:string, Owners:dynamic, SharedWith:dynamic, McpServers:dynamic, DeclaredTools:dynamic, Permissions:dynamic, DeclaredDataSources:dynamic, ToolsAuthenticationType:dynamic, CreatedDateTime:datetime, LastUpdatedDateTime:datetime)[]),
+    (
+    AgentsInfo
+    | where TimeGenerated between (_b .. _e)
+    | summarize arg_max(TimeGenerated, Name, Platform, EntraAgentID, PublishedStatus, LifecycleStatus, Model, Owners, SharedWith, McpServers, DeclaredTools, Permissions, DeclaredDataSources, ToolsAuthenticationType, CreatedDateTime, LastUpdatedDateTime) by AgentId
+    )
+| extend OwnerCount = iff(isnull(Owners) or strlen(tostring(Owners)) <= 2 or tostring(Owners) == "null", 0, coalesce(array_length(Owners), 1)), Shared = iff(isnull(SharedWith) or strlen(tostring(SharedWith)) <= 2 or tostring(SharedWith) == "null", 0, coalesce(array_length(SharedWith), 1)), Mcp = iff(isnull(McpServers) or strlen(tostring(McpServers)) <= 2 or tostring(McpServers) == "null", 0, coalesce(array_length(McpServers), 1)), Tools = iff(isnull(DeclaredTools) or strlen(tostring(DeclaredTools)) <= 2 or tostring(DeclaredTools) == "null", 0, coalesce(array_length(DeclaredTools), 1)), Perms = iff(isnull(Permissions) or strlen(tostring(Permissions)) <= 2 or tostring(Permissions) == "null", 0, coalesce(array_length(Permissions), 1)), Sources = iff(isnull(DeclaredDataSources) or strlen(tostring(DeclaredDataSources)) <= 2 or tostring(DeclaredDataSources) == "null", 0, coalesce(array_length(DeclaredDataSources), 1))
+| extend Concerns = set_difference(pack_array(iff(OwnerCount == 0, "No owner", ""), iff(Mcp > 0, strcat(Mcp, " MCP servers"), ""), iff(tostring(ToolsAuthenticationType) has_any ("None", "NoAuth", "Anonymous"), "Tool without authentication", ""), iff(Shared > 0, strcat("Shared with ", Shared), "")), pack_array(""))
+| project Agent = Name, Platform, ["Agent ID"] = AgentId, ["Entra Agent ID"] = EntraAgentID, ["Published Status"] = PublishedStatus, ["Lifecycle Status"] = LifecycleStatus, Model, ["Concern Count"] = array_length(Concerns), Concerns = strcat_array(Concerns, "; "), Owners = OwnerCount, ["Shared With"] = Shared, Tools, ["MCP Servers"] = Mcp, ["Data Sources"] = Sources, Permissions = Perms, ["Created In Hunt Window"] = iff(CreatedDateTime >= _s, "Yes", "No"), ["Created (UTC)"] = format_datetime(CreatedDateTime, "yyyy-MM-dd HH:mm:ss"), ["Last Updated (UTC)"] = format_datetime(LastUpdatedDateTime, "yyyy-MM-dd HH:mm:ss"), ["MCP Server List"] = tostring(McpServers)
+| extend Severity = case(["Concern Count"] >= 3, "High", ["Concern Count"] >= 1, "Medium", "Low")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Concern Count"] desc, ["MCP Servers"] desc
+| project-reorder Severity
+| take 500

@@ -1,0 +1,24 @@
+// HUNT: T10-07 Enterprise agent activity inventory (CopilotActivity)
+// MITRE ATT&CK: T1078, T1213
+// PURPOSE: Agent activity records from the Microsoft Copilot connector, per agent, workload and source address, with agents first seen in the selected range flagged.
+// FINGERPRINT
+// TABLES: CopilotActivity
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let _b = _s - coalesce(toint("{BaselineDays}"), 30) * 1d;
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, AgentName:string, AgentId:string, Workload:string, RecordType:string, SrcIp:string, Model:string)[]),
+    (
+    CopilotActivity
+    | where TimeGenerated between (_b .. _e)
+    | project TimeGenerated, AgentName = tostring(column_ifexists("AgentName", "")), AgentId = tostring(column_ifexists("AgentId", "")), Workload = tostring(column_ifexists("Workload", "")), RecordType = tostring(column_ifexists("RecordType", "")), SrcIp = tostring(column_ifexists("SrcIpAddr", "")), Model = tostring(column_ifexists("AIModelName", ""))
+    )
+| summarize FirstEver = min(TimeGenerated), LastSeen = max(TimeGenerated), Events = countif(TimeGenerated >= _s), Addresses = make_set_if(SrcIp, TimeGenerated >= _s and isnotempty(SrcIp), 10), Models = make_set_if(Model, isnotempty(Model), 5), RecordTypes = make_set(RecordType, 8) by AgentName, AgentId, Workload
+| where Events > 0
+| project Agent = AgentName, ["Agent ID"] = AgentId, Workload, ["New In Range"] = FirstEver >= _s, Events, ["First Seen (UTC)"] = format_datetime(FirstEver, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 10 Source Addresses"] = strcat_array(Addresses, ", "), Models = strcat_array(Models, ", "), ["Record Types"] = strcat_array(RecordTypes, ", ")
+| extend Severity = iff(["New In Range"] == true, "Medium", "Low")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["New In Range"] desc, Events desc
+| project-reorder Severity
+| extend ["New In Range"] = iff(["New In Range"] == true, "Yes", "No")
+| take 100
