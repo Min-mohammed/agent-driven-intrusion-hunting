@@ -75,7 +75,7 @@ It runs against the Microsoft Sentinel workspace it is opened in. There is no wo
 | `TEST_PLAN.md` | Import checks and four synthetic scenarios with the tiles that should react. |
 | `VALIDATION.md` | Static verification and build record: what was checked, what was not, and residual risks. |
 | `THIRD_PARTY_NOTICES.md` | Upstream attribution, public threat intelligence references, and third-party license notices. |
-| `queries/` | Standalone query text, one file per ID, plus the four hidden parameter queries (`PARAM-*.kql`). |
+| [`queries/`](queries/README.md) | Standalone query files organized by workbook tab with descriptive filenames (`<ID>_<title>.kql`), plus the four hidden parameter queries (`PARAM-*.kql`). |
 
 ## Deploy
 
