@@ -8,7 +8,7 @@ This workbook incorporates detection ideas, hunting patterns, schemas, and publi
 
 - **Repository:** https://github.com/ThreatDefence/agentic-attack-detections
 - **License:** MIT License
-- **Attribution:** Detection concepts across agentic offensive frameworks and public indicator sets (`iocs/indicators.csv`) informed version 6.2 additions.
+- **Attribution:** Detection concepts across agentic offensive frameworks and public indicator sets (`iocs/indicators.csv`, synced through v2.12.0, December 1, 2026) informed versions 6.2 and 6.3.
 
 ```text
 MIT License
@@ -40,7 +40,7 @@ SOFTWARE.
 
 - **Source:** https://blog.malwaremustdie.org/ (MMD-072-2026, November 2026, TLP:CLEAR)
 - **License:** Detection Rule License (DRL) 1.1
-- **Attribution:** Behavioral detection patterns (B1–B8), Sigma/KQL hunting ideas, indicator tiering guidance, and publicly reported TLP:CLEAR indicators informed versions 4, 6, and 6.1. Queries in this workbook were written independently for Microsoft Sentinel Log Analytics schemas and workbook parameter conventions while honoring upstream attribution under DRL 1.1.
+- **Attribution:** Behavioral detection patterns (B1–B9, including GCP Cloud Audit and supply-chain startup-hook heuristics), Sigma/KQL hunting ideas, indicator tiering guidance, and publicly reported TLP:CLEAR indicators (synced through v1.1.7, November 29, 2026) informed versions 4, 6, 6.1, and 6.3. Queries in this workbook were written independently for Microsoft Sentinel Log Analytics schemas and workbook parameter conventions while honoring upstream attribution under DRL 1.1.
 
 ---
 

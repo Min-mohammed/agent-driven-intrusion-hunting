@@ -1,6 +1,6 @@
 # Standalone Queries
 
-All 171 workbook queries plus the 4 hidden parameter queries, organized by workbook tab with descriptive filenames.
+All 175 workbook queries plus the 4 hidden parameter queries, organized by workbook tab with descriptive filenames.
 
 ## Folders
 
@@ -9,16 +9,17 @@ All 171 workbook queries plus the 4 hidden parameter queries, organized by workb
 | [`00-start/`](00-start) | Start | 10 |
 | [`01-overview/`](01-overview) | Overview | 2 |
 | [`02-web/`](02-web) | Web | 27 |
-| [`03-hosts/`](03-hosts) | Hosts | 18 |
+| [`03-hosts/`](03-hosts) | Hosts | 19 |
 | [`04-credentials/`](04-credentials) | Credentials | 17 |
 | [`05-identity/`](05-identity) | Identity | 26 |
 | [`06-azure/`](06-azure) | Azure | 19 |
 | [`07-aws/`](07-aws) | AWS | 7 |
-| [`08-data/`](08-data) | Data | 10 |
-| [`09-persistence/`](09-persistence) | Persistence | 9 |
-| [`10-ai-agents/`](10-ai-agents) | AI agents | 16 |
-| [`11-sweep-and-investigate/`](11-sweep-and-investigate) | Sweep and investigate | 8 |
-| [`12-visibility-gaps/`](12-visibility-gaps) | Visibility gaps | 1 |
+| [`08-gcp/`](08-gcp) | GCP | 3 |
+| [`09-data/`](09-data) | Data | 10 |
+| [`10-persistence/`](10-persistence) | Persistence | 9 |
+| [`11-ai-agents/`](11-ai-agents) | AI agents | 16 |
+| [`12-sweep-and-investigate/`](12-sweep-and-investigate) | Sweep and investigate | 8 |
+| [`13-visibility-gaps/`](13-visibility-gaps) | Visibility gaps | 1 |
 | [`99-shared-and-parameters/`](99-shared-and-parameters) | Drill-down (every hunting tab) | 5 |
 
 ## Start (`00-start/`)
@@ -97,6 +98,7 @@ All 171 workbook queries plus the 4 hidden parameter queries, organized by workb
 | T2-15 | [`T2-15_weak-command-line-signals-that-raise-other-findings-wallet-and-s.kql`](03-hosts/T2-15_weak-command-line-signals-that-raise-other-findings-wallet-and-s.kql) | Weak command-line signals that raise other findings: wallet and seed phrase search, security software discovery, agent-style one-liners | Fingerprint | T1552.001, T1518.001, T1018, T1105 |
 | T2-16 | [`T2-16_host-opening-an-outbound-connection-to-an-external-address-that.kql`](03-hosts/T2-16_host-opening-an-outbound-connection-to-an-external-address-that.kql) | Host opening an outbound connection to an external address that recently probed web applications | Fingerprint | T1071, T1190, T1059 |
 | T2-17 | [`T2-17_container-host-escape-exposed-container-apis-direct-multi-resolv.kql`](03-hosts/T2-17_container-host-escape-exposed-container-apis-direct-multi-resolv.kql) | Container host escape, exposed container APIs, direct multi-resolver DNS fan-out and automated shell control sequences | Fingerprint | T1611, T1059, T1046, T1071.004 |
+| T2-18 | [`T2-18_python-startup-hook-pth-writes-and-commands-pairing-cloud-creden.kql`](03-hosts/T2-18_python-startup-hook-pth-writes-and-commands-pairing-cloud-creden.kql) | Python startup-hook (.pth) writes and commands pairing cloud credentials with token endpoints | Fingerprint | T1195.002, T1552.001, T1546 |
 
 ## Credentials (`04-credentials/`)
 
@@ -187,74 +189,82 @@ All 171 workbook queries plus the 4 hidden parameter queries, organized by workb
 | T11-06 | [`T11-06_anonymous-s3-requests-for-placeholder-object-keys-and-objects-wr.kql`](07-aws/T11-06_anonymous-s3-requests-for-placeholder-object-keys-and-objects-wr.kql) | Anonymous S3 requests for placeholder object keys, and objects written and deleted within two minutes | Fingerprint | T1619, T1530, T1070.004 |
 | T11-07 | [`T11-07_machine-speed-credential-validation-instance-role-use-from-multi.kql`](07-aws/T11-07_machine-speed-credential-validation-instance-role-use-from-multi.kql) | Machine-speed credential validation, instance-role use from multiple addresses, bulk user-data reads, parameter-to-command chains and EC2 foothold bursts | Fingerprint | T1078.004, T1552.005, T1580, T1578.002, T1651 |
 
-## Data (`08-data/`)
+## GCP (`08-gcp/`)
 
 | ID | Query file | Title | Type | MITRE ATT&CK |
 |---|---|---|---|---|
-| T6-00 | [`T6-00_data-overview-count-tiles.kql`](08-data/T6-00_data-overview-count-tiles.kql) | Data overview count tiles | Fingerprint + IOC | T1041, T1567, T1530, T1114.002 |
-| T6-01 | [`T6-01_web-downloads-by-file-and-endpoint.kql`](08-data/T6-01_web-downloads-by-file-and-endpoint.kql) | Web downloads by file and endpoint | Fingerprint + IOC | T1041, T1005, T1560 |
-| T6-02 | [`T6-02_transfer-volume-by-five-minute-window-and-response-size-band.kql`](08-data/T6-02_transfer-volume-by-five-minute-window-and-response-size-band.kql) | Transfer volume by five-minute window and response size band | Fingerprint + IOC | T1041, T1030, T1059 |
-| T6-03 | [`T6-03_outbound-traffic-to-request-capture-and-transfer-services.kql`](08-data/T6-03_outbound-traffic-to-request-capture-and-transfer-services.kql) | Outbound traffic to request-capture and transfer services | Fingerprint | T1567, T1041, T1048, T1071.001 |
-| T6-04 | [`T6-04_storage-list-and-read-bursts-with-account-key-or-sas.kql`](08-data/T6-04_storage-list-and-read-bursts-with-account-key-or-sas.kql) | Storage list and read bursts with account key or SAS | Fingerprint | T1530, T1619 |
-| T6-05 | [`T6-05_blob-written-and-deleted-within-seconds-write-permission-test.kql`](08-data/T6-05_blob-written-and-deleted-within-seconds-write-permission-test.kql) | Blob written and deleted within seconds (write permission test) | Fingerprint | T1530, T1580, T1070.004 |
-| T6-06 | [`T6-06_sharepoint-and-onedrive-access-by-applications.kql`](08-data/T6-06_sharepoint-and-onedrive-access-by-applications.kql) | SharePoint and OneDrive access by applications | Fingerprint | T1213.002, T1530, T1567 |
-| T6-07 | [`T6-07_mailbox-access-tied-to-suspect-sessions.kql`](08-data/T6-07_mailbox-access-tied-to-suspect-sessions.kql) | Mailbox access tied to suspect sessions | IOC-driven | T1114.002, T1114.003, T1564.008 |
-| T6-08 | [`T6-08_periodic-fixed-interval-outbound-beacons-and-implant-check-in-pa.kql`](08-data/T6-08_periodic-fixed-interval-outbound-beacons-and-implant-check-in-pa.kql) | Periodic fixed-interval outbound beacons and implant check-in paths | Fingerprint | T1071.001, T1029, T1059 |
-| T6-09 | [`T6-09_database-audit-logs-staging-tables-bulk-table-drops-and-payment.kql`](08-data/T6-09_database-audit-logs-staging-tables-bulk-table-drops-and-payment.kql) | Database audit logs: staging tables, bulk table drops and payment table reads or wipes | Fingerprint | T1005, T1074, T1485, T1070 |
+| T12-01 | [`T12-01_gcp-permission-denied-fan-out-across-distinct-services-within-10.kql`](08-gcp/T12-01_gcp-permission-denied-fan-out-across-distinct-services-within-10.kql) | GCP permission-denied fan-out across distinct services within 10 minutes | Fingerprint | T1580, T1087.004 |
+| T12-02 | [`T12-02_gcp-secret-manager-bulk-secret-sweep-by-one-principal-within-10.kql`](08-gcp/T12-02_gcp-secret-manager-bulk-secret-sweep-by-one-principal-within-10.kql) | GCP Secret Manager bulk secret sweep by one principal within 10 minutes | Fingerprint | T1552.001, T1555.006 |
+| T12-03 | [`T12-03_gcp-service-account-key-creation-token-impersonation-and-new-add.kql`](08-gcp/T12-03_gcp-service-account-key-creation-token-impersonation-and-new-add.kql) | GCP service account key creation, token impersonation, and new-address or dormant service account activity | Fingerprint | T1098.001, T1078.004, T1550.001 |
 
-## Persistence (`09-persistence/`)
+## Data (`09-data/`)
 
 | ID | Query file | Title | Type | MITRE ATT&CK |
 |---|---|---|---|---|
-| T7-00 | [`T7-00_persistence-overview-count-tiles.kql`](09-persistence/T7-00_persistence-overview-count-tiles.kql) | Persistence overview count tiles | Fingerprint + IOC | T1098, T1136, T1078 |
-| T7-01 | [`T7-01_persistence-inventory.kql`](09-persistence/T7-01_persistence-inventory.kql) | Persistence inventory | Fingerprint | T1098.001, T1136, T1053.005, T1543.003, T1114.003, T1546 |
-| T7-02 | [`T7-02_containment-actions-observed.kql`](09-persistence/T7-02_containment-actions-observed.kql) | Containment actions observed | Coverage | T1531, T1098 |
-| T7-03 | [`T7-03_after-containment-check.kql`](09-persistence/T7-03_after-containment-check.kql) | After-containment check | IOC-driven | T1078, T1550.001, T1528 |
-| T7-04 | [`T7-04_storage-account-key-exposure-and-rotation.kql`](09-persistence/T7-04_storage-account-key-exposure-and-rotation.kql) | Storage account key exposure and rotation | Fingerprint | T1552, T1528 |
-| T7-05 | [`T7-05_storage-account-posture-current-state-azure-resource-graph.arg.kql`](09-persistence/T7-05_storage-account-posture-current-state-azure-resource-graph.arg.kql) | Storage account posture (current state, Azure Resource Graph) | Posture | T1530, T1552 |
-| T7-06 | [`T7-06_key-vault-posture-current-state-azure-resource-graph.arg.kql`](09-persistence/T7-06_key-vault-posture-current-state-azure-resource-graph.arg.kql) | Key Vault posture (current state, Azure Resource Graph) | Posture | T1555.006, T1485 |
-| T7-07 | [`T7-07_applications-with-high-privilege-or-directory-write-permissions.kql`](09-persistence/T7-07_applications-with-high-privilege-or-directory-write-permissions.kql) | Applications with high privilege or directory write permissions (OAuthAppInfo) | Posture | T1098.003, T1199, T1528 |
-| T7-08 | [`T7-08_host-implant-persistence-and-masqueraded-system-binaries.kql`](09-persistence/T7-08_host-implant-persistence-and-masqueraded-system-binaries.kql) | Host implant persistence and masqueraded system binaries | Fingerprint | T1547.001, T1053, T1036.005, T1546.004 |
+| T6-00 | [`T6-00_data-overview-count-tiles.kql`](09-data/T6-00_data-overview-count-tiles.kql) | Data overview count tiles | Fingerprint + IOC | T1041, T1567, T1530, T1114.002 |
+| T6-01 | [`T6-01_web-downloads-by-file-and-endpoint.kql`](09-data/T6-01_web-downloads-by-file-and-endpoint.kql) | Web downloads by file and endpoint | Fingerprint + IOC | T1041, T1005, T1560 |
+| T6-02 | [`T6-02_transfer-volume-by-five-minute-window-and-response-size-band.kql`](09-data/T6-02_transfer-volume-by-five-minute-window-and-response-size-band.kql) | Transfer volume by five-minute window and response size band | Fingerprint + IOC | T1041, T1030, T1059 |
+| T6-03 | [`T6-03_outbound-traffic-to-request-capture-and-transfer-services.kql`](09-data/T6-03_outbound-traffic-to-request-capture-and-transfer-services.kql) | Outbound traffic to request-capture and transfer services | Fingerprint | T1567, T1041, T1048, T1071.001 |
+| T6-04 | [`T6-04_storage-list-and-read-bursts-with-account-key-or-sas.kql`](09-data/T6-04_storage-list-and-read-bursts-with-account-key-or-sas.kql) | Storage list and read bursts with account key or SAS | Fingerprint | T1530, T1619 |
+| T6-05 | [`T6-05_blob-written-and-deleted-within-seconds-write-permission-test.kql`](09-data/T6-05_blob-written-and-deleted-within-seconds-write-permission-test.kql) | Blob written and deleted within seconds (write permission test) | Fingerprint | T1530, T1580, T1070.004 |
+| T6-06 | [`T6-06_sharepoint-and-onedrive-access-by-applications.kql`](09-data/T6-06_sharepoint-and-onedrive-access-by-applications.kql) | SharePoint and OneDrive access by applications | Fingerprint | T1213.002, T1530, T1567 |
+| T6-07 | [`T6-07_mailbox-access-tied-to-suspect-sessions.kql`](09-data/T6-07_mailbox-access-tied-to-suspect-sessions.kql) | Mailbox access tied to suspect sessions | IOC-driven | T1114.002, T1114.003, T1564.008 |
+| T6-08 | [`T6-08_periodic-fixed-interval-outbound-beacons-and-implant-check-in-pa.kql`](09-data/T6-08_periodic-fixed-interval-outbound-beacons-and-implant-check-in-pa.kql) | Periodic fixed-interval outbound beacons and implant check-in paths | Fingerprint | T1071.001, T1029, T1059 |
+| T6-09 | [`T6-09_database-audit-logs-staging-tables-bulk-table-drops-and-payment.kql`](09-data/T6-09_database-audit-logs-staging-tables-bulk-table-drops-and-payment.kql) | Database audit logs: staging tables, bulk table drops and payment table reads or wipes | Fingerprint | T1005, T1074, T1485, T1070 |
 
-## AI agents (`10-ai-agents/`)
-
-| ID | Query file | Title | Type | MITRE ATT&CK |
-|---|---|---|---|---|
-| T10-00 | [`T10-00_ai-agents-overview-count-tiles.kql`](10-ai-agents/T10-00_ai-agents-overview-count-tiles.kql) | AI agents overview count tiles | Fingerprint | T1071.001, T1059, T1552, T1078.004 |
-| T10-01 | [`T10-01_hosts-calling-public-model-endpoints.kql`](10-ai-agents/T10-01_hosts-calling-public-model-endpoints.kql) | Hosts calling public model endpoints | Fingerprint | T1071.001, T1102, T1567 |
-| T10-02 | [`T10-02_agent-runtimes-local-model-servers-and-browser-automation-on-hos.kql`](10-ai-agents/T10-02_agent-runtimes-local-model-servers-and-browser-automation-on-hos.kql) | Agent runtimes, local model servers and browser automation on hosts | Fingerprint | T1059, T1072, T1185 |
-| T10-03 | [`T10-03_agent-instruction-and-configuration-files-written.kql`](10-ai-agents/T10-03_agent-instruction-and-configuration-files-written.kql) | Agent instruction and configuration files written | Fingerprint | T1546, T1554, T1059 |
-| T10-04 | [`T10-04_sign-ins-that-carry-agent-identity-details.kql`](10-ai-agents/T10-04_sign-ins-that-carry-agent-identity-details.kql) | Sign-ins that carry agent identity details | Fingerprint | T1078.004, T1550.001 |
-| T10-05 | [`T10-05_key-deployment-and-connection-operations-on-ai-services.kql`](10-ai-agents/T10-05_key-deployment-and-connection-operations-on-ai-services.kql) | Key, deployment and connection operations on AI services | Fingerprint | T1552, T1496, T1578 |
-| T10-06 | [`T10-06_ai-service-request-volume-by-caller-address.kql`](10-ai-agents/T10-06_ai-service-request-volume-by-caller-address.kql) | AI service request volume by caller address | Fingerprint | T1496, T1078, T1552 |
-| T10-07 | [`T10-07_enterprise-agent-activity-inventory-copilotactivity.kql`](10-ai-agents/T10-07_enterprise-agent-activity-inventory-copilotactivity.kql) | Enterprise agent activity inventory (CopilotActivity) | Fingerprint | T1078, T1213 |
-| T10-08 | [`T10-08_ai-agent-inventory-and-risky-configuration-agentsinfo.kql`](10-ai-agents/T10-08_ai-agent-inventory-and-risky-configuration-agentsinfo.kql) | AI agent inventory and risky configuration (AgentsInfo) | Posture | T1078.004, T1098 |
-| T10-09 | [`T10-09_risky-ai-agents-and-agent-risk-detections-microsoft-entra-id-pro.kql`](10-ai-agents/T10-09_risky-ai-agents-and-agent-risk-detections-microsoft-entra-id-pro.kql) | Risky AI agents and agent risk detections (Microsoft Entra ID Protection) | Fingerprint | T1078.004 |
-| T10-10 | [`T10-10_agent-identity-lifecycle-and-directory-changes-made-by-agent-ide.kql`](10-ai-agents/T10-10_agent-identity-lifecycle-and-directory-changes-made-by-agent-ide.kql) | Agent identity lifecycle, and directory changes made by agent identities | Fingerprint | T1098, T1136.003 |
-| T10-11 | [`T10-11_hosts-listening-on-agent-console-ports.kql`](10-ai-agents/T10-11_hosts-listening-on-agent-console-ports.kql) | Hosts listening on agent console ports | Fingerprint | T1071.001, T1588.002 |
-| T10-12 | [`T10-12_hosts-that-reach-model-endpoints-together-with-search-or-messagi.kql`](10-ai-agents/T10-12_hosts-that-reach-model-endpoints-together-with-search-or-messagi.kql) | Hosts that reach model endpoints together with search or messaging services, or send the tooling client string outbound | Fingerprint | T1071.001, T1102, T1588.007 |
-| T10-13 | [`T10-13_ai-agent-cli-or-wrapper-spawning-security-and-attack-tools.kql`](10-ai-agents/T10-13_ai-agent-cli-or-wrapper-spawning-security-and-attack-tools.kql) | AI agent CLI or wrapper spawning security and attack tools | Fingerprint | T1059, T1046, T1110 |
-| T10-14 | [`T10-14_offensive-agent-framework-artifacts-sandboxes-command-wrappers-a.kql`](10-ai-agents/T10-14_offensive-agent-framework-artifacts-sandboxes-command-wrappers-a.kql) | Offensive agent framework artifacts, sandboxes, command wrappers and local tool servers on hosts | Fingerprint | T1059, T1588.002, T1610 |
-| T10-15 | [`T10-15_outbound-proxy-and-dns-traffic-to-offensive-agent-console-apis-u.kql`](10-ai-agents/T10-15_outbound-proxy-and-dns-traffic-to-offensive-agent-console-apis-u.kql) | Outbound proxy and DNS traffic to offensive agent console APIs, update checks, telemetry and tool servers | Fingerprint | T1071.001, T1588.002 |
-
-## Sweep and investigate (`11-sweep-and-investigate/`)
+## Persistence (`10-persistence/`)
 
 | ID | Query file | Title | Type | MITRE ATT&CK |
 |---|---|---|---|---|
-| T8-00 | [`T8-00_values-loaded-on-this-tab.kql`](11-sweep-and-investigate/T8-00_values-loaded-on-this-tab.kql) | Values loaded on this tab | IOC-driven | T1078, T1071 |
-| T8-01 | [`T8-01_parsed-suspect-values-exactly-what-the-workbook-will-match.kql`](11-sweep-and-investigate/T8-01_parsed-suspect-values-exactly-what-the-workbook-will-match.kql) | Parsed suspect values: exactly what the workbook will match | IOC-driven | T1078, T1071 |
-| T8-02 | [`T8-02_hit-matrix-first-and-last-seen-per-source.kql`](11-sweep-and-investigate/T8-02_hit-matrix-first-and-last-seen-per-source.kql) | Hit matrix: first and last seen per source | IOC-driven | T1078, T1071 |
-| T8-03 | [`T8-03_hits-over-time-by-source.kql`](11-sweep-and-investigate/T8-03_hits-over-time-by-source.kql) | Hits over time by source | IOC-driven | T1078, T1071 |
-| T8-04 | [`T8-04_events-in-time-order.kql`](11-sweep-and-investigate/T8-04_events-in-time-order.kql) | Events in time order | IOC-driven | T1078, T1071 |
-| T8-05 | [`T8-05_expansion-candidates-addresses-and-identities-seen-alongside.kql`](11-sweep-and-investigate/T8-05_expansion-candidates-addresses-and-identities-seen-alongside.kql) | Expansion candidates: addresses and identities seen alongside | IOC-driven | T1078, T1071 |
-| T8-06 | [`T8-06_suspect-user-agents-across-web-sign-in-and-graph-logs.kql`](11-sweep-and-investigate/T8-06_suspect-user-agents-across-web-sign-in-and-graph-logs.kql) | Suspect user agents across web, sign-in and Graph logs | IOC-driven | T1071.001, T1078 |
-| T8-07 | [`T8-07_file-hash-sweep-across-process-file-and-sysmon-events.kql`](11-sweep-and-investigate/T8-07_file-hash-sweep-across-process-file-and-sysmon-events.kql) | File hash sweep across process, file and Sysmon events | IOC-driven | T1204, T1105, T1036 |
+| T7-00 | [`T7-00_persistence-overview-count-tiles.kql`](10-persistence/T7-00_persistence-overview-count-tiles.kql) | Persistence overview count tiles | Fingerprint + IOC | T1098, T1136, T1078 |
+| T7-01 | [`T7-01_persistence-inventory.kql`](10-persistence/T7-01_persistence-inventory.kql) | Persistence inventory | Fingerprint | T1098.001, T1136, T1053.005, T1543.003, T1114.003, T1546 |
+| T7-02 | [`T7-02_containment-actions-observed.kql`](10-persistence/T7-02_containment-actions-observed.kql) | Containment actions observed | Coverage | T1531, T1098 |
+| T7-03 | [`T7-03_after-containment-check.kql`](10-persistence/T7-03_after-containment-check.kql) | After-containment check | IOC-driven | T1078, T1550.001, T1528 |
+| T7-04 | [`T7-04_storage-account-key-exposure-and-rotation.kql`](10-persistence/T7-04_storage-account-key-exposure-and-rotation.kql) | Storage account key exposure and rotation | Fingerprint | T1552, T1528 |
+| T7-05 | [`T7-05_storage-account-posture-current-state-azure-resource-graph.arg.kql`](10-persistence/T7-05_storage-account-posture-current-state-azure-resource-graph.arg.kql) | Storage account posture (current state, Azure Resource Graph) | Posture | T1530, T1552 |
+| T7-06 | [`T7-06_key-vault-posture-current-state-azure-resource-graph.arg.kql`](10-persistence/T7-06_key-vault-posture-current-state-azure-resource-graph.arg.kql) | Key Vault posture (current state, Azure Resource Graph) | Posture | T1555.006, T1485 |
+| T7-07 | [`T7-07_applications-with-high-privilege-or-directory-write-permissions.kql`](10-persistence/T7-07_applications-with-high-privilege-or-directory-write-permissions.kql) | Applications with high privilege or directory write permissions (OAuthAppInfo) | Posture | T1098.003, T1199, T1528 |
+| T7-08 | [`T7-08_host-implant-persistence-and-masqueraded-system-binaries.kql`](10-persistence/T7-08_host-implant-persistence-and-masqueraded-system-binaries.kql) | Host implant persistence and masqueraded system binaries | Fingerprint | T1547.001, T1053, T1036.005, T1546.004 |
 
-## Visibility gaps (`12-visibility-gaps/`)
+## AI agents (`11-ai-agents/`)
 
 | ID | Query file | Title | Type | MITRE ATT&CK |
 |---|---|---|---|---|
-| T9-01 | [`T9-01_known-blind-spots-and-whether-this-workspace-closes-them.kql`](12-visibility-gaps/T9-01_known-blind-spots-and-whether-this-workspace-closes-them.kql) | Known blind spots and whether this workspace closes them | Coverage | TA0005, T1562 |
+| T10-00 | [`T10-00_ai-agents-overview-count-tiles.kql`](11-ai-agents/T10-00_ai-agents-overview-count-tiles.kql) | AI agents overview count tiles | Fingerprint | T1071.001, T1059, T1552, T1078.004 |
+| T10-01 | [`T10-01_hosts-calling-public-model-endpoints.kql`](11-ai-agents/T10-01_hosts-calling-public-model-endpoints.kql) | Hosts calling public model endpoints | Fingerprint | T1071.001, T1102, T1567 |
+| T10-02 | [`T10-02_agent-runtimes-local-model-servers-and-browser-automation-on-hos.kql`](11-ai-agents/T10-02_agent-runtimes-local-model-servers-and-browser-automation-on-hos.kql) | Agent runtimes, local model servers and browser automation on hosts | Fingerprint | T1059, T1072, T1185 |
+| T10-03 | [`T10-03_agent-instruction-and-configuration-files-written.kql`](11-ai-agents/T10-03_agent-instruction-and-configuration-files-written.kql) | Agent instruction and configuration files written | Fingerprint | T1546, T1554, T1059 |
+| T10-04 | [`T10-04_sign-ins-that-carry-agent-identity-details.kql`](11-ai-agents/T10-04_sign-ins-that-carry-agent-identity-details.kql) | Sign-ins that carry agent identity details | Fingerprint | T1078.004, T1550.001 |
+| T10-05 | [`T10-05_key-deployment-and-connection-operations-on-ai-services.kql`](11-ai-agents/T10-05_key-deployment-and-connection-operations-on-ai-services.kql) | Key, deployment and connection operations on AI services | Fingerprint | T1552, T1496, T1578 |
+| T10-06 | [`T10-06_ai-service-request-volume-by-caller-address.kql`](11-ai-agents/T10-06_ai-service-request-volume-by-caller-address.kql) | AI service request volume by caller address | Fingerprint | T1496, T1078, T1552 |
+| T10-07 | [`T10-07_enterprise-agent-activity-inventory-copilotactivity.kql`](11-ai-agents/T10-07_enterprise-agent-activity-inventory-copilotactivity.kql) | Enterprise agent activity inventory (CopilotActivity) | Fingerprint | T1078, T1213 |
+| T10-08 | [`T10-08_ai-agent-inventory-and-risky-configuration-agentsinfo.kql`](11-ai-agents/T10-08_ai-agent-inventory-and-risky-configuration-agentsinfo.kql) | AI agent inventory and risky configuration (AgentsInfo) | Posture | T1078.004, T1098 |
+| T10-09 | [`T10-09_risky-ai-agents-and-agent-risk-detections-microsoft-entra-id-pro.kql`](11-ai-agents/T10-09_risky-ai-agents-and-agent-risk-detections-microsoft-entra-id-pro.kql) | Risky AI agents and agent risk detections (Microsoft Entra ID Protection) | Fingerprint | T1078.004 |
+| T10-10 | [`T10-10_agent-identity-lifecycle-and-directory-changes-made-by-agent-ide.kql`](11-ai-agents/T10-10_agent-identity-lifecycle-and-directory-changes-made-by-agent-ide.kql) | Agent identity lifecycle, and directory changes made by agent identities | Fingerprint | T1098, T1136.003 |
+| T10-11 | [`T10-11_hosts-listening-on-agent-console-ports.kql`](11-ai-agents/T10-11_hosts-listening-on-agent-console-ports.kql) | Hosts listening on agent console ports | Fingerprint | T1071.001, T1588.002 |
+| T10-12 | [`T10-12_hosts-that-reach-model-endpoints-together-with-search-or-messagi.kql`](11-ai-agents/T10-12_hosts-that-reach-model-endpoints-together-with-search-or-messagi.kql) | Hosts that reach model endpoints together with search or messaging services, or send the tooling client string outbound | Fingerprint | T1071.001, T1102, T1588.007 |
+| T10-13 | [`T10-13_ai-agent-cli-or-wrapper-spawning-security-and-attack-tools.kql`](11-ai-agents/T10-13_ai-agent-cli-or-wrapper-spawning-security-and-attack-tools.kql) | AI agent CLI or wrapper spawning security and attack tools | Fingerprint | T1059, T1046, T1110 |
+| T10-14 | [`T10-14_offensive-agent-framework-artifacts-sandboxes-command-wrappers-a.kql`](11-ai-agents/T10-14_offensive-agent-framework-artifacts-sandboxes-command-wrappers-a.kql) | Offensive agent framework artifacts, sandboxes, command wrappers and local tool servers on hosts | Fingerprint | T1059, T1588.002, T1610 |
+| T10-15 | [`T10-15_outbound-proxy-and-dns-traffic-to-offensive-agent-console-apis-u.kql`](11-ai-agents/T10-15_outbound-proxy-and-dns-traffic-to-offensive-agent-console-apis-u.kql) | Outbound proxy and DNS traffic to offensive agent console APIs, update checks, telemetry and tool servers | Fingerprint | T1071.001, T1588.002 |
+
+## Sweep and investigate (`12-sweep-and-investigate/`)
+
+| ID | Query file | Title | Type | MITRE ATT&CK |
+|---|---|---|---|---|
+| T8-00 | [`T8-00_values-loaded-on-this-tab.kql`](12-sweep-and-investigate/T8-00_values-loaded-on-this-tab.kql) | Values loaded on this tab | IOC-driven | T1078, T1071 |
+| T8-01 | [`T8-01_parsed-suspect-values-exactly-what-the-workbook-will-match.kql`](12-sweep-and-investigate/T8-01_parsed-suspect-values-exactly-what-the-workbook-will-match.kql) | Parsed suspect values: exactly what the workbook will match | IOC-driven | T1078, T1071 |
+| T8-02 | [`T8-02_hit-matrix-first-and-last-seen-per-source.kql`](12-sweep-and-investigate/T8-02_hit-matrix-first-and-last-seen-per-source.kql) | Hit matrix: first and last seen per source | IOC-driven | T1078, T1071 |
+| T8-03 | [`T8-03_hits-over-time-by-source.kql`](12-sweep-and-investigate/T8-03_hits-over-time-by-source.kql) | Hits over time by source | IOC-driven | T1078, T1071 |
+| T8-04 | [`T8-04_events-in-time-order.kql`](12-sweep-and-investigate/T8-04_events-in-time-order.kql) | Events in time order | IOC-driven | T1078, T1071 |
+| T8-05 | [`T8-05_expansion-candidates-addresses-and-identities-seen-alongside.kql`](12-sweep-and-investigate/T8-05_expansion-candidates-addresses-and-identities-seen-alongside.kql) | Expansion candidates: addresses and identities seen alongside | IOC-driven | T1078, T1071 |
+| T8-06 | [`T8-06_suspect-user-agents-across-web-sign-in-and-graph-logs.kql`](12-sweep-and-investigate/T8-06_suspect-user-agents-across-web-sign-in-and-graph-logs.kql) | Suspect user agents across web, sign-in and Graph logs | IOC-driven | T1071.001, T1078 |
+| T8-07 | [`T8-07_file-hash-sweep-across-process-file-and-sysmon-events.kql`](12-sweep-and-investigate/T8-07_file-hash-sweep-across-process-file-and-sysmon-events.kql) | File hash sweep across process, file and Sysmon events | IOC-driven | T1204, T1105, T1036 |
+
+## Visibility gaps (`13-visibility-gaps/`)
+
+| ID | Query file | Title | Type | MITRE ATT&CK |
+|---|---|---|---|---|
+| T9-01 | [`T9-01_known-blind-spots-and-whether-this-workspace-closes-them.kql`](13-visibility-gaps/T9-01_known-blind-spots-and-whether-this-workspace-closes-them.kql) | Known blind spots and whether this workspace closes them | Coverage | TA0005, T1562 |
 
 ## Drill-down (every hunting tab) (`99-shared-and-parameters/`)
 

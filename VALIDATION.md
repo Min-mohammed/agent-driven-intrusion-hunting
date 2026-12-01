@@ -2,7 +2,7 @@
 
 Static build verification record for this release.
 
-Date: 2026-12-01. Version 6.2. Scope: the workbook JSON, the ARM template, the 171 queries they contain and the four hidden parameter queries.
+Date: 2026-12-01. Version 6.3. Scope: the workbook JSON, the ARM template, the 175 queries they contain and the four hidden parameter queries.
 
 ## Verification scope
 
@@ -16,11 +16,11 @@ Version 2 was reworked to follow the patterns of a workbook that is known to wor
 |---|---|
 | No workspace picker; Logs items carry no crossComponentResources and no time context; each query filters TimeGenerated itself | Same as the reference workbook |
 | Suspect values and allowlists parsed once by hidden text parameters whose value is a query result, read by every query through `parse_json("{Name:escapejson}")` | Same technique and same helper functions as the reference workbook. The key names and the extra watchlist classification are new |
-| Table availability computed by one hidden query, turned into flags with criteria on that value, used to swap a tile for a warning notice | Same mechanism as the reference workbook. Two differences: one flag per distinct set of tables (65 flags) instead of one per table, and the flag is "no" only when the query positively reports every table of the set as empty, otherwise "yes" |
+| Table availability computed by one hidden query, turned into flags with criteria on that value, used to swap a tile for a warning notice | Same mechanism as the reference workbook. Two differences: one flag per distinct set of tables (66 flags) instead of one per table, and the flag is "no" only when the query positively reports every table of the set as empty, otherwise "yes" |
 | Row selection exports into one hidden parameter with `exportedParameters` | Same form as the reference workbook |
 | One drill-down query for all tabs, placed after the tab groups, reading the selected value | **Not in the reference workbook**, which repeats the drill-down inside every tab. Done to stay under the size limit. It relies on the hidden parameter being declared global, which Microsoft Learn documents as the way a selection inside a group updates a parameter outside it. Test plan step 7 checks it |
 | Drill-down hidden on tabs without grids through several not-equal conditions | The reference workbook uses a two-condition list on query items. That all conditions must hold is not stated in the documentation. If they are treated as alternatives the drill-down also shows on the Start, Hunt guide, Overview and Visibility gaps tabs, which is harmless |
-| Allowlist filters inserted after the time filter of 93 fingerprint and mixed queries | Same predicate shape as the reference workbook. The insertion is mechanical; the linter checks every inserted column against the table schema |
+| Allowlist filters inserted after the time filter of 96 fingerprint and mixed queries | Same predicate shape as the reference workbook. The insertion is mechanical; the linter checks every inserted column against the table schema |
 | String literals in single quotes and no indentation inside the workbook copy of each query | Size. KQL treats both quote forms the same; a literal is left in double quotes when it contains a single quote, a backslash, a brace or sits inside dynamic(). Each rewritten query was converted back and compared with the original, with no difference |
 | Multi-line text parameters, dropdowns with JSON options, lazy groups, preselected first tab, message style 2 | Same as the reference workbook |
 
@@ -28,7 +28,7 @@ Version 2 was reworked to follow the patterns of a workbook that is known to wor
 
 | Addition | Basis |
 |---|---|
-| Severity column on 130 hunt grids, with the reference workbook's color rule and sort | Same formatter and the same `case()` sort as the reference workbook. The expression per tile is new and is listed in `build-tools/severity.py`; the build checks that every column it names exists in the final projection |
+| Severity column on 134 hunt grids, with the reference workbook's color rule and sort | Same formatter and the same `case()` sort as the reference workbook. The expression per tile is new and is listed in `build-tools/severity.py`; the build checks that every column it names exists in the final projection |
 | Triage score on the Overview tab (OV-01) | Modeled on the reference workbook's application triage score: additive points with a Why column. The entity is the source address, because that is the key shared by web, sign-in, Key Vault, Azure, Graph and storage logs |
 | IOC mode "Scope all tabs" | Same switch and the same `not(IocFilter) or ...` line as the reference workbook. Differences: rows before the hunt window always pass so that baselines stay intact, and an empty or failed IocJson value turns the filter off instead of hiding rows |
 | Nine hunts (T4-15 to T4-17, T5-09 to T5-11, T10-08 to T10-10) | Adapted from hunts in the reference workbook to this workbook's conventions (fuzzy union with typed stub, labeled columns, thresholds as parameters). AgentsInfo, AADAgentRiskEvents and AADRiskyAgents columns were read from the table reference on 2026-11-16 |
@@ -136,7 +136,7 @@ Checks added by this version: every new and changed query was parsed and resolve
 
 ## Size
 
-The workbook resource in the ARM template is **2071376 bytes**. Version 2 was held under 1 MB on the assumption that 1 MB was a hard limit. That assumption was checked again and does not hold as stated: Microsoft documents no size limit for a workbook; the Azure Resource Manager request limit is 4,194,304 bytes, which is what a save from the portal is subject to; the 1 MB figure is the per-resource limit of a template deployment, measured after compression. One public report describes a 1.2 MB workbook refused by a template deployment with "Request size is too large". Published Microsoft Sentinel workbooks exist at 1.6 to 1.8 MB of source. Version 3 therefore does not cut content for size, and the save is test plan step 2. The reference workbook measures 994,896 bytes on the same basis.
+The workbook resource in the ARM template is **2130516 bytes**. Version 2 was held under 1 MB on the assumption that 1 MB was a hard limit. That assumption was checked again and does not hold as stated: Microsoft documents no size limit for a workbook; the Azure Resource Manager request limit is 4,194,304 bytes, which is what a save from the portal is subject to; the 1 MB figure is the per-resource limit of a template deployment, measured after compression. One public report describes a 1.2 MB workbook refused by a template deployment with "Request size is too large". Published Microsoft Sentinel workbooks exist at 1.6 to 1.8 MB of source. Version 3 therefore does not cut content for size, and the save is test plan step 2. The reference workbook measures 994,896 bytes on the same basis.
 
 ## Automated checks (all passing)
 
@@ -144,20 +144,20 @@ The workbook resource in the ARM template is **2071376 bytes**. Version 2 was he
 |---|---|
 | Gallery JSON and ARM template parse | Pass |
 | ARM serializedData, when parsed, equals the gallery JSON | Pass |
-| Workbook resource definition under the 4 MB request limit with margin | Pass (2071376 bytes) |
+| Workbook resource definition under the 4 MB request limit with margin | Pass (2130516 bytes) |
 | Every column named by a severity rule exists in the final projection of its query | Pass (checked at build time) |
-| Item names unique (395 items) | Pass |
+| Item names unique (406 items) | Pass |
 | Every parameter reference in every query, parameter query, text item and resource scope is declared; no stray brace pairs (regular expression quantifiers and helper function bodies are recognized) | Pass |
 | Every parameter used by a visibility rule, a criteria rule or a row export is declared | Pass |
 | No declared parameter is unused | Pass |
 | Every gated query has one visibility-gap notice per flag with the opposite condition; every flag is emitted by the availability query; every availability token has a leg in that query | Pass |
 | Every tile ID named in the Hunt guide exists | Pass (checked at build time) |
-| Every Logs query (167) has the five-line header (HUNT, MITRE ATT&CK, PURPOSE, type, TABLES) | Pass |
+| Every Logs query (171) has the five-line header (HUNT, MITRE ATT&CK, PURPOSE, type, TABLES) | Pass |
 | Brackets balanced in every query, outside strings and comments | Pass |
 | No `contains`, no `project *`, no `ago()` | Pass |
 | Every table reference is inside `union isfuzzy=true` with an empty typed `datatable` first leg | Pass |
 | First operator after every table reference is the `TimeGenerated between` filter (two coverage queries use one filter over a table list by design) | Pass |
-| Every column read directly from a table, including the columns named by the inserted allowlist filters, exists in the Azure Monitor Logs table reference for that table (495 table and column pairs across 46 tables) | Pass |
+| Every column read directly from a table, including the columns named by the inserted allowlist filters, exists in the Azure Monitor Logs table reference for that table (504 table and column pairs across 47 tables) | Pass |
 | Columns that are not in the reference are only read through `column_ifexists()` (56 names) | Pass |
 | Every function call uses a function from a reviewed list with a valid argument count; `case()` has an odd count, `bag_pack()` an even count | Pass |
 | Every grid ends with `take` or `limit` (coverage tables that must list every row, charts and single-row tiles are exempt) | Pass |
@@ -166,13 +166,13 @@ The workbook resource in the ARM template is **2071376 bytes**. Version 2 was he
 | Customer-visible text (titles, guidance, labels, descriptions, column names, string literals of four or more characters in queries, including verbatim strings) names no framework, actor, vendor or engagement (38 names and the word Wiz are checked) | Pass for the rendered workbook (parameter default values carry published strings from public reporting, listed in `README.md` and attributed in `THIRD_PARTY_NOTICES.md`) |
 | No em dashes, arrows, bullets, check marks, emoji or other non-basic characters in the workbook | Pass |
 
-Linter output: `workbook resource definition: 2071376 bytes (Azure Resource Manager request limit 4,194,304); availability flags: 65, gated query conditions: 156; queries linted: 171 (Logs 167, ARG 3, ARM 1); items: 395, declared parameters: 271; problems: 0`
+Linter output: `workbook resource definition: 2130516 bytes (Azure Resource Manager request limit 4,194,304); availability flags: 66, gated query conditions: 160; queries linted: 175 (Logs 171, ARG 3, ARM 1); items: 406, declared parameters: 275; problems: 0`
 
 ## Schema verification
 
-Column names and types were read on 2026-11-16 from the Azure Monitor Logs table reference on learn.microsoft.com, one page per table, for 68 tables. The workbook reads 46 of them directly. For version 2 the Watchlist and Usage tables and the 21 columns named by the allowlist filters were checked again and confirmed. See `COVERAGE_MATRIX.md` for the per-column result and for the value-level assumptions that documentation does not settle.
+Column names and types were read on 2026-11-16 from the Azure Monitor Logs table reference on learn.microsoft.com, one page per table, for 68 tables. The workbook reads 47 of them directly. For version 2 the Watchlist and Usage tables and the 21 columns named by the allowlist filters were checked again and confirmed. See `COVERAGE_MATRIX.md` for the per-column result and for the value-level assumptions that documentation does not settle.
 
-Version 6.1 reads two tables for the first time, AKSAudit and AKSAuditAdmin. Both pages (https://learn.microsoft.com/azure/azure-monitor/reference/tables/aksaudit and https://learn.microsoft.com/azure/azure-monitor/reference/tables/aksauditadmin) were read on 2026-11-17 and every column read by the new queries was compared with them; the AWSCloudTrail page (https://learn.microsoft.com/azure/azure-monitor/reference/tables/awscloudtrail) was read again for the columns of T11-05 and T11-06, including ManagementEvent. The AKSAudit page says ObjectRef does not apply to list requests, so T5-15 reads the resource, namespace and name of a secret read from RequestUri; RequestObject, ObjectRef and User sub-fields are dynamic and their keys are value-level assumptions. **The GitHub audit tables (GitHubAuditLogsV2_CL, GitHubAuditLogsV3_CL, GitHubAuditLogPolling_CL) are custom tables that the Azure Monitor table reference does not document. Their columns were verified against the Microsoft Sentinel GitHub solution instead (github.com/Azure/Azure-Sentinel, Solutions/GitHub: Data Connectors/GitHubAuditLogs_CCF/GitHubAuditLogs_Table.json for V2, Data Connectors/GitHubAuditLogs_AzStorage/table_GitHubAuditLogsV3.json for V3, Parsers/GitHubAuditData.yaml for the polling table and the event time), read on 2026-11-17: Action, Actor, ActorIp, CreatedAt, Org, Repo, RunnerName for V2 and V3; action_s, actor_s, org_s, repo_s and created_at_d for the polling table.** Not verified: runner_name_s and actor_ip_s on the polling table (not in the parser), the AKS cluster component user names, and whether a cluster logs request bodies (the audit level decides).
+Version 6.1 reads two tables for the first time, AKSAudit and AKSAuditAdmin. Both pages (https://learn.microsoft.com/azure/azure-monitor/reference/tables/aksaudit and https://learn.microsoft.com/azure/azure-monitor/reference/tables/aksauditadmin) were read on 2026-11-17 and every column read by the new queries was compared with them; the AWSCloudTrail page (https://learn.microsoft.com/azure/azure-monitor/reference/tables/awscloudtrail) was read again for the columns of T11-05 and T11-06, including ManagementEvent. Version 6.3 adds `GCPAuditLogs` (https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/gcpauditlogs, read on 2026-12-01) for the GCP tab (T12-01 to T12-03). The AKSAudit page says ObjectRef does not apply to list requests, so T5-15 reads the resource, namespace and name of a secret read from RequestUri; RequestObject, ObjectRef and User sub-fields are dynamic and their keys are value-level assumptions. **The GitHub audit tables (GitHubAuditLogsV2_CL, GitHubAuditLogsV3_CL, GitHubAuditLogPolling_CL) are custom tables that the Azure Monitor table reference does not document. Their columns were verified against the Microsoft Sentinel GitHub solution instead (github.com/Azure/Azure-Sentinel, Solutions/GitHub: Data Connectors/GitHubAuditLogs_CCF/GitHubAuditLogs_Table.json for V2, Data Connectors/GitHubAuditLogs_AzStorage/table_GitHubAuditLogsV3.json for V3, Parsers/GitHubAuditData.yaml for the polling table and the event time), read on 2026-11-17: Action, Actor, ActorIp, CreatedAt, Org, Repo, RunnerName for V2 and V3; action_s, actor_s, org_s, repo_s and created_at_d for the polling table.** Not verified: runner_name_s and actor_ip_s on the polling table (not in the parser), the AKS cluster component user names, and whether a cluster logs request bodies (the audit level decides).
 
 ## Independent review
 
@@ -232,7 +232,7 @@ The vendor blog post named in the build request (a November 2026 threat intellig
 
 ## Residual risks to check at first import, most likely first
 
-1. **Size on save.** 2071376 bytes. No documented workbook limit; not saved by us at this size. Test plan step 2.
+1. **Size on save.** 2130516 bytes. No documented workbook limit; not saved by us at this size. Test plan step 2.
 2. **Global selection parameter and the single drill-down.** Test plan step 7.
 3. **Hidden parameter queries.** If IocJson or FilterJson fails, every tile that reads them receives an empty value, which the queries treat as "no suspect values, no allowlist". If Avail fails, no tile is hidden. Test plan steps 3 and 8.
 4. **Query time scope.** Query items carry no time context, as in the reference workbook. Test plan step 4 checks it.

@@ -2,7 +2,7 @@
 // MITRE ATT&CK: TA0005
 // PURPOSE: Every table this workbook queries: tier, what it enables, rows and days with data in range, first and last event, coverage state and a retention note.
 // COVERAGE
-// TABLES: SigninLogs, AADNonInteractiveUserSignInLogs, AADServicePrincipalSignInLogs, AADManagedIdentitySignInLogs, ADFSSignInLogs, AuditLogs, MicrosoftGraphActivityLogs, AzureActivity, AzureDiagnostics, AZKVAuditLogs, AGWAccessLogs, AppServiceHTTPLogs, AppServiceConsoleLogs, AppServiceAuditLogs, W3CIISLog, CommonSecurityLog, StorageBlobLogs, StorageFileLogs, ADFPipelineRun, ADFActivityRun, OfficeActivity, DeviceProcessEvents, DeviceNetworkEvents, DeviceFileEvents, DeviceRegistryEvents, DeviceEvents, DeviceLogonEvents, DeviceInfo, SecurityEvent, Event, Syslog, DnsEvents, ASimDnsActivityLogs, AZFWApplicationRule, SecurityAlert, CopilotActivity, AWSCloudTrail, AgentsInfo, AADAgentRiskEvents, AADRiskyAgents, AzureDevOpsAuditing, AADRiskyServicePrincipals, AADServicePrincipalRiskEvents, OAuthAppInfo, GitHubAuditLogPolling_CL, GitHubAuditLogsV2_CL, GitHubAuditLogsV3_CL, AKSAudit, AKSAuditAdmin
+// TABLES: SigninLogs, AADNonInteractiveUserSignInLogs, AADServicePrincipalSignInLogs, AADManagedIdentitySignInLogs, ADFSSignInLogs, AuditLogs, MicrosoftGraphActivityLogs, AzureActivity, AzureDiagnostics, AZKVAuditLogs, AGWAccessLogs, AppServiceHTTPLogs, AppServiceConsoleLogs, AppServiceAuditLogs, W3CIISLog, CommonSecurityLog, StorageBlobLogs, StorageFileLogs, ADFPipelineRun, ADFActivityRun, OfficeActivity, DeviceProcessEvents, DeviceNetworkEvents, DeviceFileEvents, DeviceRegistryEvents, DeviceEvents, DeviceLogonEvents, DeviceInfo, SecurityEvent, Event, Syslog, DnsEvents, ASimDnsActivityLogs, AZFWApplicationRule, SecurityAlert, CopilotActivity, AWSCloudTrail, GCPAuditLogs, AgentsInfo, AADAgentRiskEvents, AADRiskyAgents, AzureDevOpsAuditing, AADRiskyServicePrincipals, AADServicePrincipalRiskEvents, OAuthAppInfo, GitHubAuditLogPolling_CL, GitHubAuditLogsV2_CL, GitHubAuditLogsV3_CL, AKSAudit, AKSAuditAdmin
 let _s = {TimeRange:start};
 let _e = {TimeRange:end};
 let _b = _s - coalesce(toint("{BaselineDays}"), 30) * 1d;
@@ -44,6 +44,7 @@ let Expected = datatable(TableName:string, Plane:string, Tier:string, Enables:st
     "SecurityAlert", "Alerts", "Supporting", "Alerts that mention a value under investigation",
     "CopilotActivity", "AI services", "Optional", "Enterprise agent and assistant activity inventory",
     "AWSCloudTrail", "AWS", "Optional", "AWS control plane: secret reads, identity discovery, user pool sign-ups, log searches, compute launches",
+    "GCPAuditLogs", "GCP", "Optional", "GCP audit logs: permission-denied service fan-out, Secret Manager sweeps, service account key creation and token impersonation",
     "AgentsInfo", "AI services", "Optional", "AI agent inventory: owners, sharing, tools, MCP servers, data sources, permissions",
     "AADAgentRiskEvents", "Identity", "Optional", "Risk detections on AI agent identities",
     "AADRiskyAgents", "Identity", "Optional", "Current risk state of AI agent identities",
@@ -318,6 +319,13 @@ let Seen = union isfuzzy=true
     | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
     | where RowsInRange > 0 or RowsInBaseline > 0
     | extend TableName = "AWSCloudTrail"
+    ),
+    (
+    GCPAuditLogs
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "GCPAuditLogs"
     ),
     (
     AgentsInfo

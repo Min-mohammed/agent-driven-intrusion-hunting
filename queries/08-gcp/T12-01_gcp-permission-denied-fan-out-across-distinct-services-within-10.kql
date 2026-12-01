@@ -1,0 +1,48 @@
+// HUNT: T12-01 GCP permission-denied fan-out across distinct services within 10 minutes
+// MITRE ATT&CK: T1580, T1087.004
+// PURPOSE: Principals returning PERMISSION_DENIED across three or more distinct GCP API services inside a 10-minute window.
+// FINGERPRINT
+// TABLES: GCPAuditLogs
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let ExIds = _arr(_f.exid);
+let _lst = (s:string) { set_difference(split(replace_regex(trim(@"[\s,;]+", s), @"\s*[,;\r\n]+\s*", ","), ","), pack_array("", "null")) };
+let ReportedInfraIPs = _lst(tolower("{ReportedInfraIPs:escapejson}"));
+let HasIPs = array_length(SuspectIPs) > 0;
+let GcpDeniedMinServices = coalesce(toint("{GcpDeniedMinServices}"), 3);
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Principal:string, Project:string, Service:string, Method:string, Resource:string, SrcIp:string, UA:string, StatusMsg:string, StatusCode:string)[]),
+    (
+    GCPAuditLogs
+    | where TimeGenerated between (_s .. _e)
+    | where StatusMessage has "PERMISSION_DENIED" or tostring(Status.message) has "PERMISSION_DENIED" or tostring(Status.code) == "7"
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(tostring(RequestMetadata.callerIp)))
+    | where array_length(ExIds) == 0 or not(tolower(PrincipalEmail) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(tostring(RequestMetadata.callerIp)) or (array_length(IocIds) > 0 and (tolower(PrincipalEmail) in (IocIds)))
+    | project TimeGenerated, Principal = tolower(tostring(PrincipalEmail)), Project = tostring(ProjectId), Service = tostring(ServiceName), Method = tostring(MethodName), Resource = tostring(GCPResourceName), SrcIp = tostring(RequestMetadata.callerIp), UA = tostring(RequestMetadata.callerSuppliedUserAgent), StatusMsg = tostring(StatusMessage), StatusCode = tostring(Status.code)
+    )
+| where isnotempty(Principal) and isnotempty(Service)
+| summarize DistinctServices = dcount(Service), DeniedCalls = count(), Services = strcat_array(make_set(Service, 15), ", "), Methods = strcat_array(make_set(Method, 15), ", "), Projects = strcat_array(make_set(Project, 10), ", "), IPs = strcat_array(make_set(SrcIp, 5), ", "), UAs = strcat_array(make_set(UA, 4), " | "), SampleIp = take_any(SrcIp), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Principal, bin(TimeGenerated, 10m)
+| where DistinctServices >= GcpDeniedMinServices
+| summarize Windows = count(), TotalDenied = sum(DeniedCalls), FirstSeen = min(FirstSeen), LastSeen = max(LastSeen), arg_max(DistinctServices, Services, Methods, Projects, IPs, UAs, SampleIp) by Principal
+| extend SrcIp = SampleIp
+| extend Suspect = (HasIPs and (tolower(SrcIp) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(SrcIp, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(SrcIp, SuspectV6), false))))) or (array_length(ReportedInfraIPs) > 0 and tolower(SrcIp) in (ReportedInfraIPs))
+| project Principal, ["Windows Over Threshold"] = Windows, ["Peak Distinct Services In 10 Minutes"] = DistinctServices, ["Denied Calls"] = TotalDenied, ["Matches Suspect Or Reported List"] = Suspect, ["Projects In Peak Window"] = Projects, ["Source Addresses In Peak Window"] = IPs, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 15 Services In Peak Window"] = Services, ["First 15 Methods In Peak Window"] = Methods, ["User Agents"] = UAs
+| extend Severity = case(["Matches Suspect Or Reported List"] == true or ["Peak Distinct Services In 10 Minutes"] >= 6, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Peak Distinct Services In 10 Minutes"] desc, ["Denied Calls"] desc
+| project-reorder Severity
+| extend ["Matches Suspect Or Reported List"] = iff(["Matches Suspect Or Reported List"] == true, "Yes", "No")
+| take 100
