@@ -15,12 +15,12 @@ let Tools = materialize(union isfuzzy=true
     (
     DeviceProcessEvents
     | where TimeGenerated between (_s .. _e)
-    | where replace_string(tolower(FileName), ".exe", "") in (OffensiveToolNames) or ProcessCommandLine has_any ("impacket-", "ysoserial", "jwt_tool", "PayloadsAllTheThings", "/home/kali/pocs/", "sqlmap", "nikto", "wpscan", "netexec", "nxc", "crackmapexec", "bloodyad", "coercer", "evil-winrm", "msfconsole", "dirsearch", "enum4linux-ng", "pwncat", "responder")
+    | where replace_string(tolower(FileName), ".exe", "") in (OffensiveToolNames) or ProcessCommandLine has_any ("impacket-", "ysoserial", "jwt_tool", "PayloadsAllTheThings", "/home/kali/pocs/", "sqlmap", "nikto", "wpscan", "netexec", "nxc", "crackmapexec", "bloodyad", "coercer", "evil-winrm", "msfconsole", "dirsearch", "enum4linux-ng", "pwncat", "responder", "linpeas", "ligolo", "bloodhound")
     | project TimeGenerated, DeviceId = tostring(DeviceId), DeviceName = tostring(DeviceName), AccountName = tostring(AccountName), FileName = tostring(FileName), ProcessCommandLine = tostring(ProcessCommandLine), ProcessId = tolong(ProcessId), InitiatingProcessId = tolong(InitiatingProcessId), InitiatingProcessParentId = tolong(InitiatingProcessParentId), InitiatingProcessFileName = tostring(InitiatingProcessFileName), InitiatingProcessParentFileName = tostring(InitiatingProcessParentFileName), InitiatingProcessCommandLine = tostring(InitiatingProcessCommandLine)
     )
 | extend Tool = replace_string(tolower(FileName), ".exe", "")
 | extend ScriptName = iff(FileName matches regex @"(?i)^(python|ruby|perl)", tolower(tostring(extract(@"(?i)/(sqlmap|nikto|wpscan|netexec|nxc|crackmapexec|bloodyad|coercer|evil-winrm|msfconsole|dirsearch|enum4linux-ng|pwncat|pwncat-cs|responder)(\s|$)|[/\\ ]((sqlmap|bloodyad|dirsearch|enum4linux-ng)\.py|nikto\.pl)|(^|[/\\ ])(coercer[/\\]coercer|responder[/\\]responder)\.py", 0, ProcessCommandLine))), "")
-| where Tool in (OffensiveToolNames) or isnotempty(ScriptName) or ProcessCommandLine has_any ("impacket-", "ysoserial", "jwt_tool", "PayloadsAllTheThings", "/home/kali/pocs/")
+| where Tool in (OffensiveToolNames) or isnotempty(ScriptName) or ProcessCommandLine has_any ("impacket-", "ysoserial", "jwt_tool", "PayloadsAllTheThings", "/home/kali/pocs/", "linpeas", "ligolo", "bloodhound")
 | extend Tool = iff(isnotempty(ScriptName), trim(@"[/\\\s]+", ScriptName), Tool));
 let ToolDevices = Tools | distinct DeviceId;
 let ByTree = Tools
@@ -34,8 +34,8 @@ let Agents = union isfuzzy=true
     DeviceProcessEvents
     | where TimeGenerated between (_s .. _e)
     | where tostring(DeviceId) in (ToolDevices)
-    | where ProcessCommandLine has_any ("claude", "codex", "qwen", "kimi", "opencode", "hermes") or ProcessCommandLine has_any (OffensiveFrameworkProcessMarkers)
-    | where ProcessCommandLine matches regex @"(?i)(@anthropic-ai[/\\]claude-code|@qwen-code[/\\]|@openai[/\\]codex|kimi[-_]cli|opencode-ai|(^""?|[/\\])(claude|codex|qwen|kimi|opencode|hermes)(\.exe|\.cmd|\.js)?""?(\s|$))" or ProcessCommandLine has_any (OffensiveFrameworkProcessMarkers)
+    | where ProcessCommandLine has_any ("claude", "codex", "qwen", "kimi", "opencode", "hermes", "aider") or ProcessCommandLine has_any (OffensiveFrameworkProcessMarkers)
+    | where ProcessCommandLine matches regex @"(?i)(@anthropic-ai[/\\]claude-code|@qwen-code[/\\]|@openai[/\\]codex|kimi[-_]cli|opencode-ai|(^""?|[/\\])(claude|codex|qwen|kimi|opencode|hermes|aider)(\.exe|\.cmd|\.js)?""?(\s|$))" or ProcessCommandLine has_any (OffensiveFrameworkProcessMarkers)
     | project DeviceId = tostring(DeviceId), AgentPid = tolong(ProcessId), AgentTime = TimeGenerated, AgentCmd = tostring(ProcessCommandLine)
     );
 let ByPid = Tools

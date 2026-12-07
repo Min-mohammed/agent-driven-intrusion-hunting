@@ -32,7 +32,7 @@ union isfuzzy=true
     | where TimeGenerated between (_s .. _e)
     | where Category in~ ("FrontDoorAccessLog", "FrontdoorAccessLog")
     | extend rSrc = "Front Door access log", rIp = coalesce(tostring(column_ifexists("clientIp_s", "")), tostring(column_ifexists("clientIP_s", ""))), rSock = coalesce(tostring(column_ifexists("socketIp_s", "")), tostring(column_ifexists("socketIP_s", ""))), rHost = coalesce(tostring(column_ifexists("hostName_s", "")), tostring(column_ifexists("host_s", ""))), rUrl = tostring(column_ifexists("requestUri_s", "")), rQuery = "", rMethod = tostring(column_ifexists("httpMethod_s", "")), rStatus = coalesce(tostring(column_ifexists("httpStatusCode_s", "")), tostring(column_ifexists("httpStatusCode_d", ""))), rBytes = coalesce(tostring(column_ifexists("responseBytes_s", "")), tostring(column_ifexists("responseBytes_d", ""))), rUA = tostring(column_ifexists("userAgent_s", "")), rSite = Resource
-    | where isempty(rUA) or rUA == "Mozilla/5.0" or rUA has_any ("curl", "python", "aiohttp", "httpx", "urllib", "wget", "Go-http-client", "node", "axios", "undici", "HeadlessChrome", "Playwright", "Puppeteer", "PowerShell", "Boto3", "aws-cli", "azsdk", "AZURECLI", "nmap", "sqlmap", "nuclei", "ffuf", "gobuster", "feroxbuster", "katana", "zgrab", "okhttp", "libwww")
+    | where isempty(rUA) or rUA == "Mozilla/5.0" or rUA has_any ("curl", "python", "aiohttp", "httpx", "urllib", "wget", "Go-http-client", "node", "axios", "undici", "HeadlessChrome", "Playwright", "Puppeteer", "PowerShell", "Boto3", "aws-cli", "azsdk", "AZURECLI", "nmap", "sqlmap", "nuclei", "ffuf", "Fuzz Faster U Fool", "gobuster", "feroxbuster", "katana", "zgrab", "okhttp", "libwww")
     | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
     ),
     (
@@ -40,28 +40,28 @@ union isfuzzy=true
     | where TimeGenerated between (_s .. _e)
     | where Category =~ "ApplicationGatewayAccessLog"
     | extend rSrc = "Application Gateway access log (AzureDiagnostics)", rIp = coalesce(tostring(column_ifexists("clientIP_s", "")), tostring(column_ifexists("clientIp_s", ""))), rSock = "", rHost = coalesce(tostring(column_ifexists("originalHost_s", "")), tostring(column_ifexists("host_s", ""))), rUrl = tostring(column_ifexists("requestUri_s", "")), rQuery = coalesce(tostring(extract(@"\?(.*)$", 1, tostring(column_ifexists("originalRequestUriWithArgs_s", "")))), tostring(column_ifexists("requestQuery_s", ""))), rMethod = tostring(column_ifexists("httpMethod_s", "")), rStatus = tostring(column_ifexists("httpStatus_d", "")), rBytes = tostring(column_ifexists("sentBytes_d", "")), rUA = tostring(column_ifexists("userAgent_s", "")), rSite = Resource
-    | where isempty(rUA) or rUA == "Mozilla/5.0" or rUA has_any ("curl", "python", "aiohttp", "httpx", "urllib", "wget", "Go-http-client", "node", "axios", "undici", "HeadlessChrome", "Playwright", "Puppeteer", "PowerShell", "Boto3", "aws-cli", "azsdk", "AZURECLI", "nmap", "sqlmap", "nuclei", "ffuf", "gobuster", "feroxbuster", "katana", "zgrab", "okhttp", "libwww")
+    | where isempty(rUA) or rUA == "Mozilla/5.0" or rUA has_any ("curl", "python", "aiohttp", "httpx", "urllib", "wget", "Go-http-client", "node", "axios", "undici", "HeadlessChrome", "Playwright", "Puppeteer", "PowerShell", "Boto3", "aws-cli", "azsdk", "AZURECLI", "nmap", "sqlmap", "nuclei", "ffuf", "Fuzz Faster U Fool", "gobuster", "feroxbuster", "katana", "zgrab", "okhttp", "libwww")
     | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
     ),
     (
     AGWAccessLogs
     | where TimeGenerated between (_s .. _e)
     | extend rSrc = "Application Gateway access log (AGWAccessLogs)", rIp = ClientIp, rSock = "", rHost = coalesce(OriginalHost, Host), rUrl = RequestUri, rQuery = coalesce(tostring(extract(@"\?(.*)$", 1, OriginalRequestUriWithArgs)), RequestQuery), rMethod = HttpMethod, rStatus = tostring(HttpStatus), rBytes = tostring(SentBytes), rUA = UserAgent, rSite = _ResourceId
-    | where isempty(rUA) or rUA == "Mozilla/5.0" or rUA has_any ("curl", "python", "aiohttp", "httpx", "urllib", "wget", "Go-http-client", "node", "axios", "undici", "HeadlessChrome", "Playwright", "Puppeteer", "PowerShell", "Boto3", "aws-cli", "azsdk", "AZURECLI", "nmap", "sqlmap", "nuclei", "ffuf", "gobuster", "feroxbuster", "katana", "zgrab", "okhttp", "libwww")
+    | where isempty(rUA) or rUA == "Mozilla/5.0" or rUA has_any ("curl", "python", "aiohttp", "httpx", "urllib", "wget", "Go-http-client", "node", "axios", "undici", "HeadlessChrome", "Playwright", "Puppeteer", "PowerShell", "Boto3", "aws-cli", "azsdk", "AZURECLI", "nmap", "sqlmap", "nuclei", "ffuf", "Fuzz Faster U Fool", "gobuster", "feroxbuster", "katana", "zgrab", "okhttp", "libwww")
     | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
     ),
     (
     AppServiceHTTPLogs
     | where TimeGenerated between (_s .. _e)
     | extend rSrc = "App Service HTTP log", rIp = CIp, rSock = "", rHost = CsHost, rUrl = CsUriStem, rQuery = CsUriQuery, rMethod = CsMethod, rStatus = tostring(ScStatus), rBytes = tostring(ScBytes), rUA = UserAgent, rSite = _ResourceId
-    | where isempty(rUA) or rUA == "Mozilla/5.0" or rUA has_any ("curl", "python", "aiohttp", "httpx", "urllib", "wget", "Go-http-client", "node", "axios", "undici", "HeadlessChrome", "Playwright", "Puppeteer", "PowerShell", "Boto3", "aws-cli", "azsdk", "AZURECLI", "nmap", "sqlmap", "nuclei", "ffuf", "gobuster", "feroxbuster", "katana", "zgrab", "okhttp", "libwww")
+    | where isempty(rUA) or rUA == "Mozilla/5.0" or rUA has_any ("curl", "python", "aiohttp", "httpx", "urllib", "wget", "Go-http-client", "node", "axios", "undici", "HeadlessChrome", "Playwright", "Puppeteer", "PowerShell", "Boto3", "aws-cli", "azsdk", "AZURECLI", "nmap", "sqlmap", "nuclei", "ffuf", "Fuzz Faster U Fool", "gobuster", "feroxbuster", "katana", "zgrab", "okhttp", "libwww")
     | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
     ),
     (
     W3CIISLog
     | where TimeGenerated between (_s .. _e)
     | extend rSrc = "IIS log", rIp = cIP, rSock = "", rHost = csHost, rUrl = csUriStem, rQuery = csUriQuery, rMethod = csMethod, rStatus = scStatus, rBytes = tostring(scBytes), rUA = csUserAgent, rSite = Computer
-    | where isempty(rUA) or rUA == "Mozilla/5.0" or rUA has_any ("curl", "python", "aiohttp", "httpx", "urllib", "wget", "Go-http-client", "node", "axios", "undici", "HeadlessChrome", "Playwright", "Puppeteer", "PowerShell", "Boto3", "aws-cli", "azsdk", "AZURECLI", "nmap", "sqlmap", "nuclei", "ffuf", "gobuster", "feroxbuster", "katana", "zgrab", "okhttp", "libwww")
+    | where isempty(rUA) or rUA == "Mozilla/5.0" or rUA has_any ("curl", "python", "aiohttp", "httpx", "urllib", "wget", "Go-http-client", "node", "axios", "undici", "HeadlessChrome", "Playwright", "Puppeteer", "PowerShell", "Boto3", "aws-cli", "azsdk", "AZURECLI", "nmap", "sqlmap", "nuclei", "ffuf", "Fuzz Faster U Fool", "gobuster", "feroxbuster", "katana", "zgrab", "okhttp", "libwww")
     | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
     ),
     (
@@ -70,7 +70,7 @@ union isfuzzy=true
     | where isnotempty(RequestURL)
     | where DeviceProduct has_any (WafProducts) or DeviceVendor has_any (WafProducts)
     | extend rSrc = strcat("CEF: ", DeviceVendor, " ", DeviceProduct), rIp = SourceIP, rSock = "", rHost = DestinationHostName, rUrl = RequestURL, rQuery = "", rMethod = RequestMethod, rStatus = EventOutcome, rBytes = tostring(SentBytes), rUA = RequestClientApplication, rSite = Computer
-    | where isempty(rUA) or rUA == "Mozilla/5.0" or rUA has_any ("curl", "python", "aiohttp", "httpx", "urllib", "wget", "Go-http-client", "node", "axios", "undici", "HeadlessChrome", "Playwright", "Puppeteer", "PowerShell", "Boto3", "aws-cli", "azsdk", "AZURECLI", "nmap", "sqlmap", "nuclei", "ffuf", "gobuster", "feroxbuster", "katana", "zgrab", "okhttp", "libwww")
+    | where isempty(rUA) or rUA == "Mozilla/5.0" or rUA has_any ("curl", "python", "aiohttp", "httpx", "urllib", "wget", "Go-http-client", "node", "axios", "undici", "HeadlessChrome", "Playwright", "Puppeteer", "PowerShell", "Boto3", "aws-cli", "azsdk", "AZURECLI", "nmap", "sqlmap", "nuclei", "ffuf", "Fuzz Faster U Fool", "gobuster", "feroxbuster", "katana", "zgrab", "okhttp", "libwww")
     | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
     )
 | where not(HasHosts) or tolower(rHost) in (ExposedHosts)
@@ -88,7 +88,7 @@ union isfuzzy=true
     UserAgent has_any ("HeadlessChrome", "Playwright", "Puppeteer"), "headless browser",
     UserAgent has "PowerShell", "powershell",
     UserAgent has_any ("Boto3", "aws-cli", "azsdk", "AZURECLI"), "cloud sdk",
-    UserAgent has_any ("nmap", "sqlmap", "nuclei", "ffuf", "gobuster", "feroxbuster", "katana", "zgrab"), "scanner",
+    UserAgent has_any ("nmap", "sqlmap", "nuclei", "ffuf", "Fuzz Faster U Fool", "gobuster", "feroxbuster", "katana", "zgrab"), "scanner",
     "other library")
 | summarize Requests = count(), Families = make_set(Family, 12), Paths = dcount(UriPath), Ok = countif(Status between (200 .. 299)) by SrcIp, Minute = bin(TimeGenerated, 1m)
 | extend FamilyCount = array_length(Families)
