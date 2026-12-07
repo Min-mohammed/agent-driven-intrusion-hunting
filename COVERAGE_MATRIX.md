@@ -43,19 +43,19 @@ This file is generated from the same query text as the workbook, so it cannot li
 | AADNonInteractiveUserSignInLogs | AppDisplayName | Identity, Persistence, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: NonInteractiveUserSignInLogs | High | Not needed |
 | AADNonInteractiveUserSignInLogs | AppId | AI agents, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: NonInteractiveUserSignInLogs | High | Not needed |
 | AADNonInteractiveUserSignInLogs | AuthenticationProtocol | Identity | Microsoft Entra ID diagnostic setting: NonInteractiveUserSignInLogs | High | Not needed |
-| AADNonInteractiveUserSignInLogs | IPAddress | Identity, Data, Persistence, AI agents, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: NonInteractiveUserSignInLogs | High | Not needed |
+| AADNonInteractiveUserSignInLogs | IPAddress | AI agents, Credentials, Data, Drill-down (every hunting tab), Identity, Persistence, Sweep and investigate | Microsoft Entra ID diagnostic setting: NonInteractiveUserSignInLogs | High | Not needed |
 | AADNonInteractiveUserSignInLogs | Id | Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: NonInteractiveUserSignInLogs | High | Not needed |
 | AADNonInteractiveUserSignInLogs | OriginalTransferMethod | Identity | Microsoft Entra ID diagnostic setting: NonInteractiveUserSignInLogs | High | Not needed |
 | AADNonInteractiveUserSignInLogs | ResourceDisplayName | Identity, Persistence, AI agents, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: NonInteractiveUserSignInLogs | High | Not needed |
-| AADNonInteractiveUserSignInLogs | ResultType | Identity, Data, Persistence, AI agents, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: NonInteractiveUserSignInLogs | High | Not needed |
+| AADNonInteractiveUserSignInLogs | ResultType | AI agents, Credentials, Data, Drill-down (every hunting tab), Identity, Persistence, Sweep and investigate | Microsoft Entra ID diagnostic setting: NonInteractiveUserSignInLogs | High | Not needed |
 | AADNonInteractiveUserSignInLogs | RiskEventTypes_V2 | Identity | Microsoft Entra ID diagnostic setting: NonInteractiveUserSignInLogs | High | Not needed |
 | AADNonInteractiveUserSignInLogs | RiskLevelDuringSignIn | Identity | Microsoft Entra ID diagnostic setting: NonInteractiveUserSignInLogs | High | Not needed |
 | AADNonInteractiveUserSignInLogs | SessionId | Data, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: NonInteractiveUserSignInLogs | High | Not needed |
-| AADNonInteractiveUserSignInLogs | TimeGenerated | Start, Identity, Data, Persistence, AI agents, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: NonInteractiveUserSignInLogs | High | Not needed |
+| AADNonInteractiveUserSignInLogs | TimeGenerated | Start, AI agents, Credentials, Data, Drill-down (every hunting tab), Identity, Persistence, Sweep and investigate | Microsoft Entra ID diagnostic setting: NonInteractiveUserSignInLogs | High | Not needed |
 | AADNonInteractiveUserSignInLogs | UniqueTokenIdentifier | Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: NonInteractiveUserSignInLogs | High | Not needed |
 | AADNonInteractiveUserSignInLogs | UserAgent | Identity, Sweep and investigate | Microsoft Entra ID diagnostic setting: NonInteractiveUserSignInLogs | High | Not needed |
 | AADNonInteractiveUserSignInLogs | UserId | Identity, AI agents, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: NonInteractiveUserSignInLogs | High | Not needed |
-| AADNonInteractiveUserSignInLogs | UserPrincipalName | Identity, Data, Persistence, AI agents, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: NonInteractiveUserSignInLogs | High | Not needed |
+| AADNonInteractiveUserSignInLogs | UserPrincipalName | AI agents, Credentials, Data, Drill-down (every hunting tab), Identity, Persistence, Sweep and investigate | Microsoft Entra ID diagnostic setting: NonInteractiveUserSignInLogs | High | Not needed |
 | AADRiskyAgents | AgentDisplayName | AI agents | Microsoft Entra ID diagnostic setting: risky agents (ID Protection for agents) | High | Not needed |
 | AADRiskyAgents | Id | AI agents | Microsoft Entra ID diagnostic setting: risky agents (ID Protection for agents) | High | Not needed |
 | AADRiskyAgents | IdentityType | AI agents | Microsoft Entra ID diagnostic setting: risky agents (ID Protection for agents) | High | Not needed |
@@ -165,18 +165,18 @@ This file is generated from the same query text as the workbook, so it cannot li
 | ASimDnsActivityLogs | SrcProcessName | Data, AI agents | Windows DNS Events through Azure Monitor Agent, or another ASIM DNS source | High | Not needed |
 | ASimDnsActivityLogs | TimeGenerated | Start, Data, AI agents, Visibility gaps | Windows DNS Events through Azure Monitor Agent, or another ASIM DNS source | High | Not needed |
 | AWSCloudTrail | AwsEventId | AWS | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | High | Not needed |
-| AWSCloudTrail | ErrorCode | AWS, Sweep and investigate, Drill-down (every hunting tab) | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | High | Not needed |
-| AWSCloudTrail | EventName | AWS, Sweep and investigate, Drill-down (every hunting tab) | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | High | Not needed |
+| AWSCloudTrail | ErrorCode | AWS, Credentials, Drill-down (every hunting tab), Sweep and investigate | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | High | Not needed |
+| AWSCloudTrail | EventName | AWS, Credentials, Drill-down (every hunting tab), Sweep and investigate | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | High | Not needed |
 | AWSCloudTrail | EventSource | AWS, Sweep and investigate, Drill-down (every hunting tab) | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | High | Not needed |
 | AWSCloudTrail | ManagementEvent | AWS | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | High | Not needed |
 | AWSCloudTrail | RecipientAccountId | AWS, Sweep and investigate, Drill-down (every hunting tab) | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | High | Not needed |
-| AWSCloudTrail | RequestParameters | AWS | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | High | Not needed |
-| AWSCloudTrail | SourceIpAddress | AWS, Sweep and investigate, Drill-down (every hunting tab) | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | High | Not needed |
-| AWSCloudTrail | TimeGenerated | Start, AWS, Sweep and investigate, Drill-down (every hunting tab) | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | High | Not needed |
+| AWSCloudTrail | RequestParameters | AWS, Credentials | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | High | Not needed |
+| AWSCloudTrail | SourceIpAddress | AWS, Credentials, Drill-down (every hunting tab), Sweep and investigate | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | High | Not needed |
+| AWSCloudTrail | TimeGenerated | Start, AWS, Credentials, Drill-down (every hunting tab), Sweep and investigate | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | High | Not needed |
 | AWSCloudTrail | UserAgent | AWS | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | High | Not needed |
 | AWSCloudTrail | UserIdentityAccessKeyId | AWS, Sweep and investigate, Drill-down (every hunting tab) | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | High | Not needed |
 | AWSCloudTrail | UserIdentityAccountId | AWS | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | High | Not needed |
-| AWSCloudTrail | UserIdentityArn | AWS, Sweep and investigate, Drill-down (every hunting tab) | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | High | Not needed |
+| AWSCloudTrail | UserIdentityArn | AWS, Credentials, Drill-down (every hunting tab), Sweep and investigate | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | High | Not needed |
 | AWSCloudTrail | UserIdentityType | AWS | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | High | Not needed |
 | AWSCloudTrail | UserIdentityUserName | AWS, Sweep and investigate, Drill-down (every hunting tab) | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | High | Not needed |
 | AWSCloudTrail | UserIdentityType | AWS | Amazon Web Services connector (CloudTrail management events; data events where the trail records them) | Medium | none known. Read with column_ifexists |
@@ -511,33 +511,33 @@ This file is generated from the same query text as the workbook, so it cannot li
 | SigninLogs | AppDisplayName | Identity, Persistence, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: SignInLogs | High | Not needed |
 | SigninLogs | AppId | AI agents, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: SignInLogs | High | Not needed |
 | SigninLogs | AuthenticationProtocol | Identity | Microsoft Entra ID diagnostic setting: SignInLogs | High | Not needed |
-| SigninLogs | IPAddress | Overview, Identity, Data, Persistence, AI agents, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: SignInLogs | High | Not needed |
+| SigninLogs | IPAddress | AI agents, Credentials, Data, Drill-down (every hunting tab), Identity, Overview, Persistence, Sweep and investigate | Microsoft Entra ID diagnostic setting: SignInLogs | High | Not needed |
 | SigninLogs | Id | Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: SignInLogs | High | Not needed |
 | SigninLogs | OriginalTransferMethod | Identity | Microsoft Entra ID diagnostic setting: SignInLogs | High | Not needed |
 | SigninLogs | ResourceDisplayName | Identity, Persistence, AI agents, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: SignInLogs | High | Not needed |
-| SigninLogs | ResultType | Overview, Identity, Data, Persistence, AI agents, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: SignInLogs | High | Not needed |
+| SigninLogs | ResultType | AI agents, Credentials, Data, Drill-down (every hunting tab), Identity, Overview, Persistence, Sweep and investigate | Microsoft Entra ID diagnostic setting: SignInLogs | High | Not needed |
 | SigninLogs | RiskEventTypes_V2 | Identity | Microsoft Entra ID diagnostic setting: SignInLogs | High | Not needed |
 | SigninLogs | RiskLevelDuringSignIn | Identity | Microsoft Entra ID diagnostic setting: SignInLogs | High | Not needed |
 | SigninLogs | SessionId | Data, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: SignInLogs | High | Not needed |
-| SigninLogs | TimeGenerated | Start, Overview, Identity, Data, Persistence, AI agents, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: SignInLogs | High | Not needed |
+| SigninLogs | TimeGenerated | Start, AI agents, Credentials, Data, Drill-down (every hunting tab), Identity, Overview, Persistence, Sweep and investigate | Microsoft Entra ID diagnostic setting: SignInLogs | High | Not needed |
 | SigninLogs | UniqueTokenIdentifier | Identity, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: SignInLogs | High | Not needed |
 | SigninLogs | UserAgent | Identity, Sweep and investigate | Microsoft Entra ID diagnostic setting: SignInLogs | High | Not needed |
 | SigninLogs | UserId | Overview, Identity, AI agents, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: SignInLogs | High | Not needed |
-| SigninLogs | UserPrincipalName | Overview, Identity, Data, Persistence, AI agents, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: SignInLogs | High | Not needed |
+| SigninLogs | UserPrincipalName | AI agents, Credentials, Data, Drill-down (every hunting tab), Identity, Overview, Persistence, Sweep and investigate | Microsoft Entra ID diagnostic setting: SignInLogs | High | Not needed |
 | StorageBlobLogs | AccountName | Data, Persistence, Sweep and investigate, Drill-down (every hunting tab) | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
 | StorageBlobLogs | AuthenticationType | Overview, Data, Persistence, Sweep and investigate, Drill-down (every hunting tab) | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
-| StorageBlobLogs | CallerIpAddress | Overview, Azure, Data, Persistence, Sweep and investigate, Drill-down (every hunting tab) | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
+| StorageBlobLogs | CallerIpAddress | Azure, Credentials, Data, Drill-down (every hunting tab), Overview, Persistence, Sweep and investigate | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
 | StorageBlobLogs | Category | Start | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
-| StorageBlobLogs | ObjectKey | Data, Persistence, Sweep and investigate, Drill-down (every hunting tab) | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
-| StorageBlobLogs | OperationName | Data, Persistence, Sweep and investigate, Drill-down (every hunting tab) | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
+| StorageBlobLogs | ObjectKey | Credentials, Data, Drill-down (every hunting tab), Persistence, Sweep and investigate | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
+| StorageBlobLogs | OperationName | Credentials, Data, Drill-down (every hunting tab), Persistence, Sweep and investigate | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
 | StorageBlobLogs | RequestBodySize | Data, Persistence | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
-| StorageBlobLogs | RequesterAppId | Overview, Data, Persistence, Sweep and investigate, Drill-down (every hunting tab) | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
-| StorageBlobLogs | RequesterObjectId | Overview, Data, Persistence, Sweep and investigate, Drill-down (every hunting tab) | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
-| StorageBlobLogs | RequesterUpn | Overview, Data, Persistence, Sweep and investigate, Drill-down (every hunting tab) | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
+| StorageBlobLogs | RequesterAppId | Credentials, Data, Drill-down (every hunting tab), Overview, Persistence, Sweep and investigate | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
+| StorageBlobLogs | RequesterObjectId | Credentials, Data, Drill-down (every hunting tab), Overview, Persistence, Sweep and investigate | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
+| StorageBlobLogs | RequesterUpn | Credentials, Data, Drill-down (every hunting tab), Overview, Persistence, Sweep and investigate | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
 | StorageBlobLogs | ResponseBodySize | Data, Persistence | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
-| StorageBlobLogs | StatusCode | Data, Persistence | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
+| StorageBlobLogs | StatusCode | Credentials, Data, Persistence | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
 | StorageBlobLogs | StatusText | Sweep and investigate, Drill-down (every hunting tab) | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
-| StorageBlobLogs | TimeGenerated | Start, Overview, Azure, Data, Persistence, Sweep and investigate, Visibility gaps, Drill-down (every hunting tab) | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
+| StorageBlobLogs | TimeGenerated | Start, Azure, Credentials, Data, Drill-down (every hunting tab), Overview, Persistence, Sweep and investigate, Visibility gaps | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
 | StorageBlobLogs | UserAgentHeader | Data, Persistence | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
 | StorageBlobLogs | _ResourceId | Start, Azure | Storage account blob service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
 | StorageFileLogs | AccountName | Data, Persistence, Sweep and investigate, Drill-down (every hunting tab) | Storage account file service diagnostic setting: StorageRead, StorageWrite, StorageDelete | High | Not needed |
@@ -583,7 +583,7 @@ This file is generated from the same query text as the workbook, so it cannot li
 | Overview | AADServicePrincipalSignInLogs, AGWAccessLogs, AZKVAuditLogs, AppServiceHTTPLogs, AzureActivity, AzureDiagnostics, CommonSecurityLog, MicrosoftGraphActivityLogs, SecurityAlert, SigninLogs, StorageBlobLogs, W3CIISLog |
 | Web | AGWAccessLogs, AppServiceHTTPLogs, AzureDiagnostics, CommonSecurityLog, W3CIISLog |
 | Hosts | ADFActivityRun, ADFPipelineRun, AGWAccessLogs, AppServiceAuditLogs, AppServiceHTTPLogs, AzureActivity, AzureDiagnostics, CommonSecurityLog, DeviceEvents, DeviceFileEvents, DeviceNetworkEvents, DeviceProcessEvents, Event, SecurityEvent, Syslog, W3CIISLog |
-| Credentials | AADServicePrincipalSignInLogs, AGWAccessLogs, AZKVAuditLogs, AppServiceConsoleLogs, AppServiceHTTPLogs, AzureActivity, AzureDiagnostics, CommonSecurityLog, DeviceEvents, DeviceFileEvents, DeviceNetworkEvents, DeviceProcessEvents, Event, SecurityEvent, Syslog, W3CIISLog |
+| Credentials | AADNonInteractiveUserSignInLogs, AADServicePrincipalSignInLogs, AGWAccessLogs, AWSCloudTrail, AZKVAuditLogs, AppServiceConsoleLogs, AppServiceHTTPLogs, AzureActivity, AzureDiagnostics, CommonSecurityLog, DeviceEvents, DeviceFileEvents, DeviceNetworkEvents, DeviceProcessEvents, Event, SecurityEvent, SigninLogs, StorageBlobLogs, Syslog, W3CIISLog |
 | Identity | AADManagedIdentitySignInLogs, AADNonInteractiveUserSignInLogs, AADRiskyServicePrincipals, AADServicePrincipalRiskEvents, AADServicePrincipalSignInLogs, ADFSSignInLogs, AuditLogs, AzureActivity, DeviceNetworkEvents, MicrosoftGraphActivityLogs, SecurityEvent, SigninLogs |
 | Azure | AADServicePrincipalSignInLogs, AKSAudit, AKSAuditAdmin, AZKVAuditLogs, AzureActivity, AzureDevOpsAuditing, AzureDiagnostics, GitHubAuditLogPolling_CL, GitHubAuditLogsV2_CL, GitHubAuditLogsV3_CL, StorageBlobLogs, StorageFileLogs |
 | AWS | AWSCloudTrail |
@@ -638,3 +638,11 @@ Column names are only part of the risk. These are the operation names, literal v
 - **Several Windows event fields are not SecurityEvent columns.** TicketEncryptionType, the 5136 attribute fields and the 4698 task name are read from the EventData XML.
 - **DeviceEvents has no documented LsassAccess action type.** The LSASS tile uses OpenProcessApiCall on lsass.exe and Sysmon event 10.
 - **Log Analytics Device tables use TimeGenerated.** Timestamp is not used anywhere.
+
+## Version 6.4 notes
+
+T3-17 reads exact decoy names from AzureDiagnostics (Key Vault category), AZKVAuditLogs, AWSCloudTrail, StorageBlobLogs, SigninLogs, AADNonInteractiveUserSignInLogs, AADServicePrincipalSignInLogs and AzureActivity. The Credentials row above includes the four tables that tab did not read before: AWSCloudTrail, StorageBlobLogs, SigninLogs and AADNonInteractiveUserSignInLogs. Column rows for the fields T3-17 reads now list Credentials where that row already existed.
+
+FP-12, FP-09 and FP-07 still read the same web tables. FP-12 matches the unsigned-token marker with indexof. FP-09 classifies a specific tool marker before the second-signal list. FP-07 treats the ffuf product string as a scanner client.
+
+T11-05 and T11-07 still read AWSCloudTrail management events. T11-05 adds a 6-error, 3-API probe bar and a 10-minute denied-call pattern (8 APIs or 3 services). T11-07 adds IAM user credential and policy grants from a public address. T10-13 still reads DeviceProcessEvents. Its command-line list adds linpeas, ligolo and bloodhound, and its agent CLI list adds aider.

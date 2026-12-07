@@ -135,6 +135,21 @@ With a test build runner that sends process events, a test AKS cluster whose aud
 | T10-12 | The test device, listed for reaching a model endpoint together with a search service on one day (Medium unless a reported domain, the tooling client string or three kinds of service). |
 | T5-00 (Overview) | The Kubernetes host path tile above zero. |
 
+
+### Scenario E: unsigned token, marker precedence and a decoy touch (version 6.4)
+
+Use a test web application, a test user agent and one decoy name that does not exist in production. Wait for ingestion, then set the hunt window to the last 4 hours.
+
+1. From a test address request `/api/admin?token=eyJhbGciOiJub25lIn0.e30.`. The token header is the base64 form of `{"alg":"none"}`. Also request `/health?x=notvalidb64` on a route that is not a sign-in callback.
+2. Send one request with user agent `artex-pentest/1.0`. The second-signal list contains the shorter prefix `artex-`. The specific marker must win.
+3. Put `canary-vault-secret-test` into Decoy / honeytoken names. Read that secret from a test Key Vault, or sign in as a test account whose UPN is that exact value, or call a test resource whose resource ID contains that token.
+
+| Tile | Expect |
+|---|---|
+| FP-12 | "Token with no signature algorithm" for the token query parameter. "Forged sign-in callback" for notvalidb64 on the non-callback route. |
+| FP-09 | Match is "Tool user agent marker", not "Tool user agent, second signal only". |
+| T3-17 | The test actor and source IP. Severity is Critical if the read or sign-in succeeded, and High if it was denied. An empty Decoy / honeytoken names list returns no rows. |
+
 ## 3. Most likely causes of a tile error on first import
 
 | Symptom | Likely cause | Fix |

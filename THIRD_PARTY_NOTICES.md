@@ -56,4 +56,37 @@ SOFTWARE.
 - **Microsoft Threat Intelligence** & **Microsoft Defender XDR / Microsoft Sentinel** public hunting queries and Azure Monitor Logs table schema documentation (`learn.microsoft.com`, `github.com/Azure/Azure-Sentinel`).
 - **Google Threat Intelligence Group & Mandiant**, **Elastic Security Labs**, **Datadog Security Labs**, **CrowdStrike**, **Wiz**, **Huntress**, **Phoenix Security**, **AhnLab ASEC**, **Arkose Labs**, **Harness**, **Cloud Security Alliance**, **CERT-EU**, **CERT-In**, and **FBI FLASH** public reporting (August–November 2026).
 
+
+---
+
+## 5. Transilience AI, `transilience-mdr-rainer`
+
+- **Repository:** https://github.com/transilienceai/transilience-mdr-rainer
+- **License:** MIT License
+- **Attribution:** The canary and decoy touch concept, and the gap-analysis refinements in version 6.4 (unsigned-token prefilter, tool-marker precedence, AWS probe and IAM persistence coverage, and the ffuf user-agent string), are credited to Transilience AI. Queries in this workbook were written for Microsoft Sentinel Log Analytics schemas and were not copied from that repository.
+
+```text
+MIT License
+
+Copyright (c) 2026 Transilience AI
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 If any attribution is incomplete or needs correction, please open a GitHub issue or pull request.

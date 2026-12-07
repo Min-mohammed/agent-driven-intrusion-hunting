@@ -1,6 +1,6 @@
 # Standalone Queries
 
-All 175 workbook queries plus the 4 hidden parameter queries, organized by workbook tab with descriptive filenames.
+All 176 workbook queries plus the 4 hidden parameter queries, organized by workbook tab with descriptive filenames. Version 6.4 adds T3-17. FP-12 matches unsigned tokens with indexof and treats notvalidb64 on any route. FP-09 classifies specific tool markers before the second-signal list. FP-07 counts the ffuf product string as a scanner. T11-05, T11-07 and T10-13 titles below match the updated hunt headers.
 
 ## Folders
 
@@ -10,7 +10,7 @@ All 175 workbook queries plus the 4 hidden parameter queries, organized by workb
 | [`01-overview/`](01-overview) | Overview | 2 |
 | [`02-web/`](02-web) | Web | 27 |
 | [`03-hosts/`](03-hosts) | Hosts | 19 |
-| [`04-credentials/`](04-credentials) | Credentials | 17 |
+| [`04-credentials/`](04-credentials) | Credentials | 18 |
 | [`05-identity/`](05-identity) | Identity | 26 |
 | [`06-azure/`](06-azure) | Azure | 19 |
 | [`07-aws/`](07-aws) | AWS | 7 |
@@ -121,6 +121,7 @@ All 175 workbook queries plus the 4 hidden parameter queries, organized by workb
 | T3-14 | [`T3-14_rc4-service-ticket-requests-across-many-services-kerberoasting-i.kql`](04-credentials/T3-14_rc4-service-ticket-requests-across-many-services-kerberoasting-i.kql) | RC4 service ticket requests across many services (Kerberoasting indicator) | Fingerprint | T1558.003 |
 | T3-15 | [`T3-15_ad-fs-key-material-access.kql`](04-credentials/T3-15_ad-fs-key-material-access.kql) | AD FS key material access | Fingerprint | T1552.004, T1606.002, T1003 |
 | T3-16 | [`T3-16_commands-that-read-several-kinds-of-credential-and-secret-files.kql`](04-credentials/T3-16_commands-that-read-several-kinds-of-credential-and-secret-files.kql) | Commands that read several kinds of credential and secret files within 10 minutes | Fingerprint | T1552.001, T1552.004 |
+| T3-17 | [`T3-17_touches-of-decoy-secrets-accounts-objects-and-resources.kql`](04-credentials/T3-17_touches-of-decoy-secrets-accounts-objects-and-resources.kql) | Touches of decoy secrets, accounts, objects and resources | IOC-driven | T1552, T1078, T1530 |
 
 ## Identity (`05-identity/`)
 
@@ -185,9 +186,9 @@ All 175 workbook queries plus the 4 hidden parameter queries, organized by workb
 | T11-02 | [`T11-02_bulk-self-registration-or-a-burst-of-unauthenticated-identity-ca.kql`](07-aws/T11-02_bulk-self-registration-or-a-burst-of-unauthenticated-identity-ca.kql) | Bulk self-registration or a burst of unauthenticated identity calls from one source | Fingerprint | T1136.003, T1078.004 |
 | T11-03 | [`T11-03_log-searches-across-many-log-groups-or-with-secret-like-filter-p.kql`](07-aws/T11-03_log-searches-across-many-log-groups-or-with-secret-like-filter-p.kql) | Log searches across many log groups, or with secret-like filter patterns | Fingerprint | T1552.001, T1530 |
 | T11-04 | [`T11-04_role-assumed-then-compute-launched-with-an-instance-profile-or-a.kql`](07-aws/T11-04_role-assumed-then-compute-launched-with-an-instance-profile-or-a.kql) | Role assumed, then compute launched with an instance profile or a large volume created | Fingerprint | T1578.002, T1098.003, T1496 |
-| T11-05 | [`T11-05_permission-probing-bursts-of-dryrun-or-unauthorized-errors-a-wid.kql`](07-aws/T11-05_permission-probing-bursts-of-dryrun-or-unauthorized-errors-a-wid.kql) | Permission probing: bursts of DryRun or unauthorized errors, a wide read-only call mix in a minute, and identity pool sessions with many denied calls | Fingerprint | T1580, T1526, T1087.004 |
+| T11-05 | [`T11-05_permission-probing-bursts-of-dryrun-or-unauthorized-errors-a-wid.kql`](07-aws/T11-05_permission-probing-bursts-of-dryrun-or-unauthorized-errors-a-wid.kql) | Permission probing: bursts of DryRun or unauthorized errors, a wide read-only call mix in a minute, identity pool sessions with many denied calls, and denied calls across many APIs or services | Fingerprint | T1580, T1526, T1087.004 |
 | T11-06 | [`T11-06_anonymous-s3-requests-for-placeholder-object-keys-and-objects-wr.kql`](07-aws/T11-06_anonymous-s3-requests-for-placeholder-object-keys-and-objects-wr.kql) | Anonymous S3 requests for placeholder object keys, and objects written and deleted within two minutes | Fingerprint | T1619, T1530, T1070.004 |
-| T11-07 | [`T11-07_machine-speed-credential-validation-instance-role-use-from-multi.kql`](07-aws/T11-07_machine-speed-credential-validation-instance-role-use-from-multi.kql) | Machine-speed credential validation, instance-role use from multiple addresses, bulk user-data reads, parameter-to-command chains and EC2 foothold bursts | Fingerprint | T1078.004, T1552.005, T1580, T1578.002, T1651 |
+| T11-07 | [`T11-07_machine-speed-credential-validation-instance-role-use-from-multi.kql`](07-aws/T11-07_machine-speed-credential-validation-instance-role-use-from-multi.kql) | Machine-speed credential validation, instance-role use from multiple addresses, bulk user-data reads, parameter-to-command chains, EC2 foothold bursts and IAM credential grants from public addresses | Fingerprint | T1078.004, T1552.005, T1580, T1578.002, T1651, T1098.001 |
 
 ## GCP (`08-gcp/`)
 

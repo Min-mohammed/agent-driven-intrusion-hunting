@@ -2,11 +2,11 @@
 
 Static build verification record for this release.
 
-Date: 2026-12-01. Version 6.3. Scope: the workbook JSON, the ARM template, the 175 queries they contain and the four hidden parameter queries.
+Date: 2026-12-07. Version 6.4. Scope: the workbook JSON, the ARM template, the 176 queries they contain and the four hidden parameter queries.
 
 ## Verification scope
 
-All 171 queries and the workbook/ARM JSON passed static schema checking and automated linting below. Initial import and query execution were also tested in a live Microsoft Sentinel workspace; optional connectors and third-party tables vary by environment, so run `TEST_PLAN.md` section 1 when deploying to a new workspace.
+All 176 workbook queries and the workbook/ARM JSON passed static schema checking and automated linting below. Initial import and query execution were also tested in a live Microsoft Sentinel workspace; optional connectors and third-party tables vary by environment, so run `TEST_PLAN.md` section 1 when deploying to a new workspace.
 
 ## What version 2 changed, and what each change rests on
 
@@ -134,9 +134,23 @@ Implementation adaptations for Sentinel Log Analytics: the Kubernetes rules keep
 
 Checks added by this version: every new and changed query was parsed and resolved against the table schema with the Kusto language library, offline, with parameter tokens replaced by literals. The three tiles that cannot be checked that way (T4-10, T8-03 and T9-01 use a customer-chosen table name and a chart grain) were checked with sample literals for those tokens.
 
+## What version 6.4 added
+
+Version 6.4 fixes two web prefilters, extends four hunts, and adds T3-17. The canary touch idea and the gap analysis that named these fixes are credited in `THIRD_PARTY_NOTICES.md`. Counts in the automated checks below come from static verification on 2026-12-07.
+
+| Change | In the workbook |
+|---|---|
+| FP-12 unsigned token prefilter | `has` does not match the marker inside a base64 token. Each of the six web legs uses `indexof`. The notvalidb64 marker matches on any route. Code and state checks stay on sign-in callback routes. |
+| FP-09 marker precedence | A specific tool user agent marker is evaluated before the second-signal list, so a longer marker is not hidden by a shorter prefix. |
+| FP-07 scanner family | The ffuf product string is included next to ffuf, in the query and in Generic tool user agents. |
+| T11-05 | A lower probe bar of 6 DryRun or unauthorized errors across 3 APIs, plus denied calls across 8 APIs or 3 services in 10 minutes. Still AWSCloudTrail management events. |
+| T11-07 | IAM user credential or policy grants from a public address. An instance-role ARN on that signal is Critical. MITRE T1098.001. |
+| T10-13 | subfinder, amass and mimikatz in the OffensiveToolNames default, linpeas, ligolo and bloodhound in the command-line lists, and aider in the agent CLI list and its default. |
+| T3-17 | New IOC-driven tile. Exact names from Decoy / honeytoken names across eight tables. Gated on HasAny_45. An empty list returns no rows. |
+
 ## Size
 
-The workbook resource in the ARM template is **2130516 bytes**. Version 2 was held under 1 MB on the assumption that 1 MB was a hard limit. That assumption was checked again and does not hold as stated: Microsoft documents no size limit for a workbook; the Azure Resource Manager request limit is 4,194,304 bytes, which is what a save from the portal is subject to; the 1 MB figure is the per-resource limit of a template deployment, measured after compression. One public report describes a 1.2 MB workbook refused by a template deployment with "Request size is too large". Published Microsoft Sentinel workbooks exist at 1.6 to 1.8 MB of source. Version 3 therefore does not cut content for size, and the save is test plan step 2. The reference workbook measures 994,896 bytes on the same basis.
+The workbook resource in the ARM template is **2144965 bytes**. Version 2 was held under 1 MB on the assumption that 1 MB was a hard limit. That assumption was checked again and does not hold as stated: Microsoft documents no size limit for a workbook; the Azure Resource Manager request limit is 4,194,304 bytes, which is what a save from the portal is subject to; the 1 MB figure is the per-resource limit of a template deployment, measured after compression. One public report describes a 1.2 MB workbook refused by a template deployment with "Request size is too large". Published Microsoft Sentinel workbooks exist at 1.6 to 1.8 MB of source. Version 3 therefore does not cut content for size, and the save is test plan step 2. The reference workbook measures 994,896 bytes on the same basis.
 
 ## Automated checks (all passing)
 
@@ -144,15 +158,15 @@ The workbook resource in the ARM template is **2130516 bytes**. Version 2 was he
 |---|---|
 | Gallery JSON and ARM template parse | Pass |
 | ARM serializedData, when parsed, equals the gallery JSON | Pass |
-| Workbook resource definition under the 4 MB request limit with margin | Pass (2130516 bytes) |
+| Workbook resource definition under the 4 MB request limit with margin | Pass (2144965 bytes) |
 | Every column named by a severity rule exists in the final projection of its query | Pass (checked at build time) |
-| Item names unique (406 items) | Pass |
+| Item names unique (683 named items, the verifier walk) | Pass |
 | Every parameter reference in every query, parameter query, text item and resource scope is declared; no stray brace pairs (regular expression quantifiers and helper function bodies are recognized) | Pass |
 | Every parameter used by a visibility rule, a criteria rule or a row export is declared | Pass |
 | No declared parameter is unused | Pass |
 | Every gated query has one visibility-gap notice per flag with the opposite condition; every flag is emitted by the availability query; every availability token has a leg in that query | Pass |
 | Every tile ID named in the Hunt guide exists | Pass (checked at build time) |
-| Every Logs query (171) has the five-line header (HUNT, MITRE ATT&CK, PURPOSE, type, TABLES) | Pass |
+| Every Logs query (172) has the five-line header (HUNT, MITRE ATT&CK, PURPOSE, type, TABLES) | Pass |
 | Brackets balanced in every query, outside strings and comments | Pass |
 | No `contains`, no `project *`, no `ago()` | Pass |
 | Every table reference is inside `union isfuzzy=true` with an empty typed `datatable` first leg | Pass |
@@ -166,7 +180,7 @@ The workbook resource in the ARM template is **2130516 bytes**. Version 2 was he
 | Customer-visible text (titles, guidance, labels, descriptions, column names, string literals of four or more characters in queries, including verbatim strings) names no framework, actor, vendor or engagement (38 names and the word Wiz are checked) | Pass for the rendered workbook (parameter default values carry published strings from public reporting, listed in `README.md` and attributed in `THIRD_PARTY_NOTICES.md`) |
 | No em dashes, arrows, bullets, check marks, emoji or other non-basic characters in the workbook | Pass |
 
-Linter output: `workbook resource definition: 2130516 bytes (Azure Resource Manager request limit 4,194,304); availability flags: 66, gated query conditions: 160; queries linted: 175 (Logs 171, ARG 3, ARM 1); items: 406, declared parameters: 275; problems: 0`
+Linter output: `workbook resource definition: 2144965 bytes (Azure Resource Manager request limit 4,194,304); availability flags: 67, gated query conditions: 157; queries linted: 176 (Logs 172, ARG 3, ARM 1) plus 4 hidden parameter queries; named items: 683, declared parameters: 277; problems: 0`
 
 ## Schema verification
 
@@ -232,7 +246,7 @@ The vendor blog post named in the build request (a November 2026 threat intellig
 
 ## Residual risks to check at first import, most likely first
 
-1. **Size on save.** 2130516 bytes. No documented workbook limit; not saved by us at this size. Test plan step 2.
+1. **Size on save.** 2144973 bytes. No documented workbook limit; not saved by us at this size. Test plan step 2.
 2. **Global selection parameter and the single drill-down.** Test plan step 7.
 3. **Hidden parameter queries.** If IocJson or FilterJson fails, every tile that reads them receives an empty value, which the queries treat as "no suspect values, no allowlist". If Avail fails, no tile is hidden. Test plan steps 3 and 8.
 4. **Query time scope.** Query items carry no time context, as in the reference workbook. Test plan step 4 checks it.
