@@ -30,7 +30,7 @@ union isfuzzy=true
     | where TimeGenerated between (_s .. _e)
     | where Category in~ ("FrontDoorAccessLog", "FrontdoorAccessLog")
     | extend rSrc = "Front Door access log", rIp = coalesce(tostring(column_ifexists("clientIp_s", "")), tostring(column_ifexists("clientIP_s", ""))), rSock = coalesce(tostring(column_ifexists("socketIp_s", "")), tostring(column_ifexists("socketIP_s", ""))), rHost = coalesce(tostring(column_ifexists("hostName_s", "")), tostring(column_ifexists("host_s", ""))), rUrl = tostring(column_ifexists("requestUri_s", "")), rQuery = "", rMethod = tostring(column_ifexists("httpMethod_s", "")), rStatus = coalesce(tostring(column_ifexists("httpStatusCode_s", "")), tostring(column_ifexists("httpStatusCode_d", ""))), rBytes = coalesce(tostring(column_ifexists("responseBytes_s", "")), tostring(column_ifexists("responseBytes_d", ""))), rUA = tostring(column_ifexists("userAgent_s", "")), rSite = Resource
-    | where rUrl has_any ("hbGciOiJ", "outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists") or rQuery has_any ("hbGciOiJ", "outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists")
+    | where rUrl has_any ("outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists") or rQuery has_any ("outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists") or indexof(rUrl, "hbGciOiJ") >= 0 or indexof(rQuery, "hbGciOiJ") >= 0
     | where iff(isempty(rQuery), rUrl, strcat(rUrl, "?", rQuery)) matches regex @"(?i)(\[|%5B)(\$|%24)[a-z]+(\]|%5D)|hbGciOiJ(ub25l|Ob25l|OT05F)|(\b|%20|%2520|%2B)into(\s|\+|%20|%2520|%2B)+(out|dump)file\b|/tmp/x\.php5|%(25)?2Ftmp%(25)?2Fx\.php5|notvalidb64|[?&]code=[A-Za-z]{1,8}(&|$)|[?&]state=([^&]*([!*()]|%21|%2A|%28|%29))?(&|$)"
     | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
     ),
@@ -39,7 +39,7 @@ union isfuzzy=true
     | where TimeGenerated between (_s .. _e)
     | where Category =~ "ApplicationGatewayAccessLog"
     | extend rSrc = "Application Gateway access log (AzureDiagnostics)", rIp = coalesce(tostring(column_ifexists("clientIP_s", "")), tostring(column_ifexists("clientIp_s", ""))), rSock = "", rHost = coalesce(tostring(column_ifexists("originalHost_s", "")), tostring(column_ifexists("host_s", ""))), rUrl = tostring(column_ifexists("requestUri_s", "")), rQuery = coalesce(tostring(extract(@"\?(.*)$", 1, tostring(column_ifexists("originalRequestUriWithArgs_s", "")))), tostring(column_ifexists("requestQuery_s", ""))), rMethod = tostring(column_ifexists("httpMethod_s", "")), rStatus = tostring(column_ifexists("httpStatus_d", "")), rBytes = tostring(column_ifexists("sentBytes_d", "")), rUA = tostring(column_ifexists("userAgent_s", "")), rSite = Resource
-    | where rUrl has_any ("hbGciOiJ", "outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists") or rQuery has_any ("hbGciOiJ", "outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists")
+    | where rUrl has_any ("outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists") or rQuery has_any ("outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists") or indexof(rUrl, "hbGciOiJ") >= 0 or indexof(rQuery, "hbGciOiJ") >= 0
     | where iff(isempty(rQuery), rUrl, strcat(rUrl, "?", rQuery)) matches regex @"(?i)(\[|%5B)(\$|%24)[a-z]+(\]|%5D)|hbGciOiJ(ub25l|Ob25l|OT05F)|(\b|%20|%2520|%2B)into(\s|\+|%20|%2520|%2B)+(out|dump)file\b|/tmp/x\.php5|%(25)?2Ftmp%(25)?2Fx\.php5|notvalidb64|[?&]code=[A-Za-z]{1,8}(&|$)|[?&]state=([^&]*([!*()]|%21|%2A|%28|%29))?(&|$)"
     | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
     ),
@@ -47,7 +47,7 @@ union isfuzzy=true
     AGWAccessLogs
     | where TimeGenerated between (_s .. _e)
     | extend rSrc = "Application Gateway access log (AGWAccessLogs)", rIp = ClientIp, rSock = "", rHost = coalesce(OriginalHost, Host), rUrl = RequestUri, rQuery = coalesce(tostring(extract(@"\?(.*)$", 1, OriginalRequestUriWithArgs)), RequestQuery), rMethod = HttpMethod, rStatus = tostring(HttpStatus), rBytes = tostring(SentBytes), rUA = UserAgent, rSite = _ResourceId
-    | where rUrl has_any ("hbGciOiJ", "outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists") or rQuery has_any ("hbGciOiJ", "outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists")
+    | where rUrl has_any ("outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists") or rQuery has_any ("outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists") or indexof(rUrl, "hbGciOiJ") >= 0 or indexof(rQuery, "hbGciOiJ") >= 0
     | where iff(isempty(rQuery), rUrl, strcat(rUrl, "?", rQuery)) matches regex @"(?i)(\[|%5B)(\$|%24)[a-z]+(\]|%5D)|hbGciOiJ(ub25l|Ob25l|OT05F)|(\b|%20|%2520|%2B)into(\s|\+|%20|%2520|%2B)+(out|dump)file\b|/tmp/x\.php5|%(25)?2Ftmp%(25)?2Fx\.php5|notvalidb64|[?&]code=[A-Za-z]{1,8}(&|$)|[?&]state=([^&]*([!*()]|%21|%2A|%28|%29))?(&|$)"
     | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
     ),
@@ -55,7 +55,7 @@ union isfuzzy=true
     AppServiceHTTPLogs
     | where TimeGenerated between (_s .. _e)
     | extend rSrc = "App Service HTTP log", rIp = CIp, rSock = "", rHost = CsHost, rUrl = CsUriStem, rQuery = CsUriQuery, rMethod = CsMethod, rStatus = tostring(ScStatus), rBytes = tostring(ScBytes), rUA = UserAgent, rSite = _ResourceId
-    | where rUrl has_any ("hbGciOiJ", "outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists") or rQuery has_any ("hbGciOiJ", "outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists")
+    | where rUrl has_any ("outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists") or rQuery has_any ("outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists") or indexof(rUrl, "hbGciOiJ") >= 0 or indexof(rQuery, "hbGciOiJ") >= 0
     | where iff(isempty(rQuery), rUrl, strcat(rUrl, "?", rQuery)) matches regex @"(?i)(\[|%5B)(\$|%24)[a-z]+(\]|%5D)|hbGciOiJ(ub25l|Ob25l|OT05F)|(\b|%20|%2520|%2B)into(\s|\+|%20|%2520|%2B)+(out|dump)file\b|/tmp/x\.php5|%(25)?2Ftmp%(25)?2Fx\.php5|notvalidb64|[?&]code=[A-Za-z]{1,8}(&|$)|[?&]state=([^&]*([!*()]|%21|%2A|%28|%29))?(&|$)"
     | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
     ),
@@ -63,7 +63,7 @@ union isfuzzy=true
     W3CIISLog
     | where TimeGenerated between (_s .. _e)
     | extend rSrc = "IIS log", rIp = cIP, rSock = "", rHost = csHost, rUrl = csUriStem, rQuery = csUriQuery, rMethod = csMethod, rStatus = scStatus, rBytes = tostring(scBytes), rUA = csUserAgent, rSite = Computer
-    | where rUrl has_any ("hbGciOiJ", "outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists") or rQuery has_any ("hbGciOiJ", "outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists")
+    | where rUrl has_any ("outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists") or rQuery has_any ("outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists") or indexof(rUrl, "hbGciOiJ") >= 0 or indexof(rQuery, "hbGciOiJ") >= 0
     | where iff(isempty(rQuery), rUrl, strcat(rUrl, "?", rQuery)) matches regex @"(?i)(\[|%5B)(\$|%24)[a-z]+(\]|%5D)|hbGciOiJ(ub25l|Ob25l|OT05F)|(\b|%20|%2520|%2B)into(\s|\+|%20|%2520|%2B)+(out|dump)file\b|/tmp/x\.php5|%(25)?2Ftmp%(25)?2Fx\.php5|notvalidb64|[?&]code=[A-Za-z]{1,8}(&|$)|[?&]state=([^&]*([!*()]|%21|%2A|%28|%29))?(&|$)"
     | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
     ),
@@ -73,7 +73,7 @@ union isfuzzy=true
     | where isnotempty(RequestURL)
     | where DeviceProduct has_any (WafProducts) or DeviceVendor has_any (WafProducts)
     | extend rSrc = strcat("CEF: ", DeviceVendor, " ", DeviceProduct), rIp = SourceIP, rSock = "", rHost = DestinationHostName, rUrl = RequestURL, rQuery = "", rMethod = RequestMethod, rStatus = EventOutcome, rBytes = tostring(SentBytes), rUA = RequestClientApplication, rSite = Computer
-    | where rUrl has_any ("hbGciOiJ", "outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists") or rQuery has_any ("hbGciOiJ", "outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists")
+    | where rUrl has_any ("outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists") or rQuery has_any ("outfile", "dumpfile", "php5", "notvalidb64", "code", "state", "ne", "gt", "lt", "eq", "regex", "where", "exists") or indexof(rUrl, "hbGciOiJ") >= 0 or indexof(rQuery, "hbGciOiJ") >= 0
     | where iff(isempty(rQuery), rUrl, strcat(rUrl, "?", rQuery)) matches regex @"(?i)(\[|%5B)(\$|%24)[a-z]+(\]|%5D)|hbGciOiJ(ub25l|Ob25l|OT05F)|(\b|%20|%2520|%2B)into(\s|\+|%20|%2520|%2B)+(out|dump)file\b|/tmp/x\.php5|%(25)?2Ftmp%(25)?2Fx\.php5|notvalidb64|[?&]code=[A-Za-z]{1,8}(&|$)|[?&]state=([^&]*([!*()]|%21|%2A|%28|%29))?(&|$)"
     | project TimeGenerated, rSrc, rIp, rSock, rHost, rUrl, rQuery, rMethod, rStatus, rBytes, rUA, rSite
     )
@@ -84,7 +84,7 @@ union isfuzzy=true
 | project TimeGenerated, LogSource = rSrc, ClientIp = rIp, SocketIp = rSock, SrcIp = iff(isnotempty(rSock), rSock, rIp), Host = tolower(rHost), UriPath, UriQuery, Method = toupper(rMethod), Status = toint(todouble(rStatus)), ResponseBytes = tolong(todouble(rBytes)), UserAgent = rUA, Site = rSite
 | extend Decoded = url_decode(strcat(UriPath, "?", UriQuery))
 | extend Decoded2 = url_decode(Decoded)
-| extend Probe = case(Decoded matches regex @"hbGciOiJ(ub25l|Ob25l|OT05F)", "Token with no signature algorithm", Decoded2 matches regex @"(?i)/tmp/x\.php5", "Published write-test path", Decoded2 matches regex @"(?i)\binto\s+(out|dump)file\b", "SQL file write in a parameter", Decoded matches regex @"\[\$(ne|gt|gte|lt|lte|eq|regex|where|in|nin|exists|or|and|nor|not|expr|all|size|type|elemMatch)\]", "Query operator in a parameter name", Decoded matches regex @"(?i)(/oauth|/callback|/auth/callback)" and (Decoded matches regex @"(?i)[?&]code=[A-Za-z]{1,8}(&|$)" or Decoded matches regex @"(?i)[?&]state=([^&]*[!*()][^&]*)?(&|$)" or Decoded has "notvalidb64"), "Forged sign-in callback", "")
+| extend Probe = case(Decoded matches regex @"hbGciOiJ(ub25l|Ob25l|OT05F)", "Token with no signature algorithm", Decoded2 matches regex @"(?i)/tmp/x\.php5", "Published write-test path", Decoded2 matches regex @"(?i)\binto\s+(out|dump)file\b", "SQL file write in a parameter", Decoded matches regex @"\[\$(ne|gt|gte|lt|lte|eq|regex|where|in|nin|exists|or|and|nor|not|expr|all|size|type|elemMatch)\]", "Query operator in a parameter name", Decoded has "notvalidb64" or (Decoded matches regex @"(?i)(/oauth|/callback|/auth/callback)" and (Decoded matches regex @"(?i)[?&]code=[A-Za-z]{1,8}(&|$)" or Decoded matches regex @"(?i)[?&]state=([^&]*[!*()][^&]*)?(&|$)")), "Forged sign-in callback", "")
 | where isnotempty(Probe)
 | summarize Requests = count(), Successful = countif(Status between (200 .. 299)), Denied = countif(Status in (400, 401, 403)), Paths = make_set(UriPath, 20), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by SrcIp, Host, Probe
 | project ["Source IP"] = SrcIp, Host, Probe, Requests, Successful, ["Denied 400 401 403"] = Denied, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 20 Paths"] = strcat_array(Paths, ", ")
