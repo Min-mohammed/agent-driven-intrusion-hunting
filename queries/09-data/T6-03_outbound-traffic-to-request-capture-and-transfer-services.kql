@@ -2,7 +2,7 @@
 // MITRE ATT&CK: T1567, T1041, T1048, T1071.001
 // PURPOSE: Connections, DNS queries, proxy records and command lines that name a request-capture, tunnelling or file-drop service, with a payload hint where a command line is available.
 // FINGERPRINT
-// TABLES: DeviceNetworkEvents, DeviceEvents, DeviceProcessEvents, SecurityEvent, Event, Syslog, CommonSecurityLog, DnsEvents, ASimDnsActivityLogs, AZFWApplicationRule
+// TABLES: DeviceNetworkEvents, DeviceEvents, DeviceProcessEvents, SecurityEvent, Event, Syslog, CommonSecurityLog, DnsEvents, ASimDnsActivityLogs, DNSQueryLogs, AZFWApplicationRule
 let _s = {TimeRange:start};
 let _e = {TimeRange:end};
 let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
@@ -96,6 +96,13 @@ union isfuzzy=true
     | where DnsQuery has_any (RequestCaptureDomains)
     | where not(tolower(trim(@"[.\s]+", tostring(DnsQuery))) in ("polling.oastify.com", "polling.burpcollaborator.net"))
     | project TimeGenerated, Host = tostring(coalesce(SrcHostname, SrcIpAddr)), Evidence = "DNS query (ASIM)", Process = tostring(SrcProcessName), Destination = tostring(DnsQuery), Cmd = "", Bytes = tolong(0)
+    ),
+    (
+        DNSQueryLogs
+        | where TimeGenerated between (_s .. _e)
+        | where QueryName has_any (RequestCaptureDomains)
+        | where not(tolower(trim(@"[.\s]+", tostring(QueryName))) in ("polling.oastify.com", "polling.burpcollaborator.net"))
+        | project TimeGenerated, Host = tostring(SourceIpAddress), Evidence = "DNS query (DNSQueryLogs)", Process = "", Destination = tostring(QueryName), Cmd = "", Bytes = tolong(0)
     ),
     (
     AZFWApplicationRule

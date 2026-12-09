@@ -2,7 +2,7 @@
 // MITRE ATT&CK: T1071.001, T1102, T1567
 // PURPOSE: Devices and addresses that connected to, or resolved, public model inference endpoints and resellers, with the calling process and the device type where known.
 // FINGERPRINT
-// TABLES: DeviceInfo, DeviceNetworkEvents, CommonSecurityLog, DnsEvents, ASimDnsActivityLogs, AZFWApplicationRule
+// TABLES: DeviceInfo, DeviceNetworkEvents, CommonSecurityLog, DnsEvents, ASimDnsActivityLogs, DNSQueryLogs, AZFWApplicationRule
 let _s = {TimeRange:start};
 let _e = {TimeRange:end};
 let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
@@ -44,6 +44,12 @@ union isfuzzy=true
     | where TimeGenerated between (_s .. _e)
     | where DnsQuery has_any (LlmApiDomains)
     | project TimeGenerated, Host = tolower(tostring(coalesce(SrcHostname, SrcIpAddr))), Evidence = "DNS query (ASIM)", Process = tolower(tostring(SrcProcessName)), Destination = tostring(DnsQuery), Detail = ""
+    ),
+    (
+    DNSQueryLogs
+    | where TimeGenerated between (_s .. _e)
+    | where QueryName has_any (LlmApiDomains)
+    | project TimeGenerated, Host = tolower(tostring(SourceIpAddress)), Evidence = "DNS query (DNSQueryLogs)", Process = "", Destination = tostring(QueryName), Detail = ""
     ),
     (
     AZFWApplicationRule

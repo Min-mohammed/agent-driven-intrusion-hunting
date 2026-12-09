@@ -1,8 +1,8 @@
-// HUNT: T4-20 Workload identity risk: risky service principals and risk detections (Microsoft Entra ID Protection)
+// HUNT: T4-20 Workload and user identity risk: risky principals, users and risk detections (Microsoft Entra ID Protection)
 // MITRE ATT&CK: T1078.004, T1552.001
-// PURPOSE: Latest risk state per service principal and each workload identity risk detection in the baseline and hunt window.
+// PURPOSE: Latest risk state per service principal or user, and each risk detection in the baseline and hunt window. Suspect accounts are matched against the user principal name.
 // FINGERPRINT
-// TABLES: AADRiskyServicePrincipals, AADServicePrincipalRiskEvents
+// TABLES: AADRiskyServicePrincipals, AADServicePrincipalRiskEvents, AADRiskyUsers, AADUserRiskEvents
 let _s = {TimeRange:start};
 let _e = {TimeRange:end};
 let _b = _s - coalesce(toint("{BaselineDays}"), 30) * 1d;
@@ -15,6 +15,8 @@ let SuspectV4 = _arr(_i.v4);
 let SuspectV6 = _arr(_i.v6);
 let HasIPs = array_length(SuspectIPs) > 0;
 let HasAppIds = array_length(SuspectAppIds) > 0;
+let SuspectAccounts = _arr(_i.acct);
+let HasAccounts = array_length(SuspectAccounts) > 0;
 union isfuzzy=true
     (datatable(LastUpdated:datetime, Source:string, App:string, AppId:string, SpId:string, RiskLevel:string, RiskState:string, RiskDetail:string, IP:string, Timing:string, Detail:string)[]),
     (
@@ -28,9 +30,21 @@ union isfuzzy=true
     | where TimeGenerated between (_b .. _e)
     | summarize arg_max(TimeGenerated, ServicePrincipalDisplayName, ServicePrincipalId, AppId, RiskLevel, RiskState, RiskDetail, RiskEventType, IpAddress, DetectionTimingType, AdditionalInfo, DetectedDateTime, ActivityDateTime) by Id
     | project LastUpdated = todatetime(DetectedDateTime), Source = strcat("Risk detection: ", tostring(RiskEventType)), App = tostring(ServicePrincipalDisplayName), AppId = tolower(tostring(AppId)), SpId = tolower(tostring(ServicePrincipalId)), RiskLevel = tostring(RiskLevel), RiskState = tostring(RiskState), RiskDetail = tostring(RiskDetail), IP = tostring(IpAddress), Timing = tostring(DetectionTimingType), Detail = substring(strcat("activity=", tostring(ActivityDateTime), " ", tostring(AdditionalInfo)), 0, 500)
+    ),
+    (
+    AADRiskyUsers
+    | where TimeGenerated between (_b .. _e)
+    | summarize arg_max(TimeGenerated, UserPrincipalName, UserDisplayName, RiskLevel, RiskState, RiskDetail, RiskLastUpdatedDateTime) by Id
+    | project LastUpdated = todatetime(RiskLastUpdatedDateTime), Source = "Risky user: latest state", App = tostring(UserDisplayName), AppId = tolower(tostring(UserPrincipalName)), SpId = tolower(tostring(UserPrincipalName)), RiskLevel = tostring(RiskLevel), RiskState = tostring(RiskState), RiskDetail = tostring(RiskDetail), IP = "", Timing = "", Detail = strcat("id=", tostring(Id))
+    ),
+    (
+    AADUserRiskEvents
+    | where TimeGenerated between (_b .. _e)
+    | summarize arg_max(TimeGenerated, UserPrincipalName, UserDisplayName, UserId, RiskLevel, RiskState, RiskDetail, RiskEventType, IpAddress, DetectionTimingType, AdditionalInfo, DetectedDateTime, ActivityDateTime) by Id
+    | project LastUpdated = todatetime(DetectedDateTime), Source = strcat("Risk detection: ", tostring(RiskEventType)), App = tostring(UserDisplayName), AppId = tolower(tostring(UserPrincipalName)), SpId = tolower(tostring(UserPrincipalName)), RiskLevel = tostring(RiskLevel), RiskState = tostring(RiskState), RiskDetail = tostring(RiskDetail), IP = tostring(IpAddress), Timing = tostring(DetectionTimingType), Detail = substring(strcat("activity=", tostring(ActivityDateTime), " userId=", tostring(UserId), " ", tostring(AdditionalInfo)), 0, 500)
     )
 | where Source startswith "Risk detection" or RiskState !in~ ("none", "remediated", "dismissed", "confirmedSafe")
-| extend Suspect = (HasAppIds and (AppId in (SuspectAppIds) or SpId in (SuspectAppIds))) or (HasIPs and isnotempty(IP) and (tolower(IP) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(IP, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(IP, SuspectV6), false)))))
+| extend Suspect = (HasAppIds and (AppId in (SuspectAppIds) or SpId in (SuspectAppIds))) or (HasAccounts and (AppId in (SuspectAccounts) or SpId in (SuspectAccounts))) or (HasIPs and isnotempty(IP) and (tolower(IP) in (SuspectIPs) or ((array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(IP, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(IP, SuspectV6), false)))))
 | project ["Last Updated (UTC)"] = format_datetime(LastUpdated, "yyyy-MM-dd HH:mm:ss"), Source, Application = App, ["App ID"] = AppId, ["Service Principal ID"] = SpId, ["Risk Level"] = RiskLevel, ["Risk State"] = RiskState, ["Risk Detail"] = RiskDetail, ["Source IP"] = IP, ["Matches Suspect Value"] = iff(Suspect, "Yes", "No"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastUpdated > ContainmentTime, "Yes", "No"), ["Detection Timing"] = Timing, Evidence = Detail
 | extend Severity = case(["Matches Suspect Value"] == "Yes", "Critical", ["Risk Level"] =~ "high" or Source has_any ("leakedCredentials", "investigationsThreatIntelligence", "adminConfirmedServicePrincipalCompromised", "maliciousApplication"), "High", "Medium")
 | sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Last Updated (UTC)"] desc

@@ -2,7 +2,7 @@
 // MITRE ATT&CK: T1071.001, T1102, T1588.007
 // PURPOSE: Hosts whose connections, DNS queries or proxy records reached two or more of: a model endpoint, a search or lookup service, a messaging service, or a client string published for the tooling sent outbound.
 // FINGERPRINT
-// TABLES: DeviceNetworkEvents, CommonSecurityLog, DnsEvents, ASimDnsActivityLogs, AZFWApplicationRule
+// TABLES: DeviceNetworkEvents, CommonSecurityLog, DnsEvents, ASimDnsActivityLogs, DNSQueryLogs, AZFWApplicationRule
 let _s = {TimeRange:start};
 let _e = {TimeRange:end};
 let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
@@ -42,6 +42,12 @@ union isfuzzy=true
     | where TimeGenerated between (_s .. _e)
     | where DnsQuery has_any (EgressAll)
     | project TimeGenerated, Host = tolower(tostring(coalesce(SrcHostname, SrcIpAddr))), Evidence = "DNS query (ASIM)", Destination = tostring(DnsQuery), Ua = ""
+    ),
+    (
+    DNSQueryLogs
+    | where TimeGenerated between (_s .. _e)
+    | where QueryName has_any (EgressAll)
+    | project TimeGenerated, Host = tolower(tostring(SourceIpAddress)), Evidence = "DNS query (DNSQueryLogs)", Destination = tostring(QueryName), Ua = ""
     ),
     (
     AZFWApplicationRule

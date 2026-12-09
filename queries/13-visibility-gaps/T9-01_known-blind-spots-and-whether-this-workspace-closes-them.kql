@@ -2,7 +2,7 @@
 // MITRE ATT&CK: TA0005, T1562
 // PURPOSE: Each known blind spot, why it matters, whether rows exist in range for the data that closes it, and what to request.
 // COVERAGE
-// TABLES: AppServiceHTTPLogs, AzureDiagnostics, AzureDevOpsAuditing, GitHubAuditLogPolling_CL, GitHubAuditLogsV2_CL, GitHubAuditLogsV3_CL, MicrosoftGraphActivityLogs, OfficeActivity, AZKVAuditLogs, StorageBlobLogs, StorageFileLogs, SecurityEvent, DeviceProcessEvents, Event, AADManagedIdentitySignInLogs, DnsEvents, ASimDnsActivityLogs, AZFWApplicationRule, ADFPipelineRun, AKSAudit, AKSAuditAdmin, {ConnectorTable}
+// TABLES: AppServiceHTTPLogs, AzureDiagnostics, AzureDevOpsAuditing, GitHubAuditLogPolling_CL, GitHubAuditLogsV2_CL, GitHubAuditLogsV3_CL, MicrosoftGraphActivityLogs, OfficeActivity, AZKVAuditLogs, StorageBlobLogs, StorageFileLogs, SecurityEvent, DeviceProcessEvents, Event, AADManagedIdentitySignInLogs, DnsEvents, ASimDnsActivityLogs, DNSQueryLogs, AZFWApplicationRule, AGWFirewallLogs, NTANetAnalytics, IdentityQueryEvents, IdentityDirectoryEvents, IdentityLogonEvents, ADFPipelineRun, AKSAudit, AKSAuditAdmin, {ConnectorTable}
 let _s = {TimeRange:start};
 let _e = {TimeRange:end};
 let Gaps = datatable(Order:int, Key:string, Gap:string, Why:string, Request:string)[
@@ -22,13 +22,16 @@ let Gaps = datatable(Order:int, Key:string, Gap:string, Why:string, Request:stri
     13, "storage", "Storage data plane", "Listing keys in AzureActivity is exposure; reads and lists of the data are only in the storage resource logs.", "Enable StorageRead, StorageWrite and StorageDelete on blob and file services for accounts in scope.",
     14, "cmdline", "Process command lines on servers", "Without command lines, process events cannot show what was run.", "Enable 'Include command line in process creation events', deploy Sysmon or onboard servers to Defender for Endpoint.",
     15, "mi", "Managed identity sign-ins", "A stolen managed identity token is used off-host; the sign-in category shows token issuance for the identity.", "Enable ManagedIdentitySignInLogs in the Entra diagnostic settings.",
-    16, "dns", "DNS and outbound proxy records for servers", "Outbound calls to request-capture services and model endpoints are found by name.", "DNS logging (DnsEvents or ASIM DNS), Azure Firewall application rule logs or proxy logs for server subnets.",
+    16, "dns", "DNS and outbound proxy records for servers", "Outbound calls to request-capture services and model endpoints are found by name.", "DNS logging (DnsEvents, ASIM DNS or DNSQueryLogs), Azure Firewall application rule logs or proxy logs for server subnets.",
     17, "dsaudit", "Directory service access and change auditing on domain controllers", "Replication requests, key container reads and attribute changes need events 4662 and 5136.", "Enable Audit Directory Service Access and Audit Directory Service Changes with the required SACLs, and collect the Security log from all domain controllers.",
     18, "adf", "Data Factory pipeline and activity runs", "Control-plane success does not show that a pipeline ran or what it did.", "Enable PipelineRuns and ActivityRuns diagnostic categories on factories in scope.",
     19, "static5", "Parent process on Linux audit records", "A Syslog-forwarded audit SYSCALL record has the parent process ID but not its name, so web-worker parentage is inferred from the service account.", "Defender for Endpoint on Linux, or auditd rules with enriched log format plus EXECVE records.",
     20, "k8s", "Kubernetes API audit", "Pods that mount a node and secrets read across namespaces are visible only in the Kubernetes audit log. Secret reads are in the category that includes get and list requests, and the request body that shows a host path is recorded only at the Request or RequestResponse audit level.", "AKS diagnostic setting: Kubernetes Audit and Kubernetes Audit Admin Logs to resource-specific tables; review the audit level for pods.",
     21, "static6", "Build job logs, workflow file content and branch pushes", "A build step that encodes secrets prints them into the job log. Job logs, workflow file content and branch pushes are not in Azure, Entra or workspace tables, and a process command line shows a script file name, not its content.", "The source control and CI platform: job logs, workflow history, branch protection and push audit; process telemetry from the runners.",
-    22, "static7", "Client string of the tooling in outbound traffic", "The client string a tool sends to check for updates appears only in its outbound requests: the target web server never logs it. Only proxy records that keep the User-Agent header show it.", "Proxy or TLS inspection logs that keep the User-Agent header, sent to CommonSecurityLog."
+    22, "static7", "Client string of the tooling in outbound traffic", "The client string a tool sends to check for updates appears only in its outbound requests: the target web server never logs it. Only proxy records that keep the User-Agent header show it.", "Proxy or TLS inspection logs that keep the User-Agent header, sent to CommonSecurityLog.",
+    23, "waf", "Application Gateway firewall matches that the backend still answered", "Detection-mode firewall matches are not in the access log. Without the firewall log, a rule match that returned 2xx is invisible.", "Application Gateway diagnostic setting: firewall log in resource-specific mode (AGWFirewallLogs).",
+    24, "vnet", "East-west administrative port contacts and denied outbound bursts inside virtual networks", "Endpoint network events do not show virtual network flow volume, denied flow counts or subnet-to-subnet sweeps.", "Virtual network flow logs with traffic analytics sent to this workspace (NTANetAnalytics).",
+    25, "idready", "Domain identity queries, directory changes and logons from domain controllers", "LDAP queries, object changes and domain logons used around certificate and directory attacks are not in the Windows Security log alone when a domain controller identity sensor collects them. Certificate request events 4886, 4887 and 4888 are a separate Security log collection on the certificate authority.", "Identity sensor logs for domain controllers: IdentityQueryEvents, IdentityDirectoryEvents and IdentityLogonEvents. Also collect Security events 4886, 4887 and 4888 from each certificate authority."
 ];
 let Counts = union
     (
@@ -239,6 +242,12 @@ let Counts = union
         | project TimeGenerated
         ),
         (
+        DNSQueryLogs
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        ),
+        (
         AZFWApplicationRule
         | where TimeGenerated between (_s .. _e)
         | take 1
@@ -289,6 +298,54 @@ let Counts = union
         )
     | summarize Rows = count()
     | extend Key = "k8s"
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        AGWFirewallLogs
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        )
+    | summarize Rows = count()
+    | extend Key = "waf"
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        NTANetAnalytics
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        )
+    | summarize Rows = count()
+    | extend Key = "vnet"
+    ),
+    (
+    union isfuzzy=true
+        (datatable(TimeGenerated:datetime)[]),
+        (
+        IdentityQueryEvents
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        ),
+        (
+        IdentityDirectoryEvents
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        ),
+        (
+        IdentityLogonEvents
+        | where TimeGenerated between (_s .. _e)
+        | take 1
+        | project TimeGenerated
+        )
+    | summarize Rows = count()
+    | extend Key = "idready"
     );
 Gaps
 | join kind=leftouter Counts on Key

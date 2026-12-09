@@ -2,7 +2,7 @@
 // MITRE ATT&CK: T1041, T1567, T1530, T1114.002
 // PURPOSE: Counts of collection and exfiltration signals, with the time of the last matching event.
 // MIXED
-// TABLES: DeviceNetworkEvents, DeviceEvents, DeviceProcessEvents, SecurityEvent, Event, Syslog, CommonSecurityLog, DnsEvents, ASimDnsActivityLogs, AZFWApplicationRule, AzureDiagnostics, AGWAccessLogs, AppServiceHTTPLogs, W3CIISLog, OfficeActivity
+// TABLES: DeviceNetworkEvents, DeviceEvents, DeviceProcessEvents, SecurityEvent, Event, Syslog, CommonSecurityLog, DnsEvents, ASimDnsActivityLogs, DNSQueryLogs, AZFWApplicationRule, AzureDiagnostics, AGWAccessLogs, AppServiceHTTPLogs, W3CIISLog, OfficeActivity
 let _s = {TimeRange:start};
 let _e = {TimeRange:end};
 let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
@@ -116,6 +116,13 @@ union
         | where DnsQuery has_any (RequestCaptureDomains)
         | where not(tolower(trim(@"[.\s]+", tostring(DnsQuery))) in ("polling.oastify.com", "polling.burpcollaborator.net"))
         | project TimeGenerated, Host = tostring(coalesce(SrcHostname, SrcIpAddr)), Evidence = "DNS query (ASIM)", Process = tostring(SrcProcessName), Destination = tostring(DnsQuery), Cmd = "", Bytes = tolong(0)
+        ),
+        (
+            DNSQueryLogs
+            | where TimeGenerated between (_s .. _e)
+            | where QueryName has_any (RequestCaptureDomains)
+            | where not(tolower(trim(@"[.\s]+", tostring(QueryName))) in ("polling.oastify.com", "polling.burpcollaborator.net"))
+            | project TimeGenerated, Host = tostring(SourceIpAddress), Evidence = "DNS query (DNSQueryLogs)", Process = "", Destination = tostring(QueryName), Cmd = "", Bytes = tolong(0)
         ),
         (
         AZFWApplicationRule
