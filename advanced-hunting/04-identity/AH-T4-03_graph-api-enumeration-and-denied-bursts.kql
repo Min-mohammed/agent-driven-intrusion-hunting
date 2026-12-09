@@ -13,11 +13,14 @@ let GraphNewEndpointsMin = 5;
 let NormalizePath = (uri:string) {
     replace_regex(
         replace_regex(
-            tolower(tostring(split(uri, "?")[0])),
-            @"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
-            "{guid}"),
-        @"/\d+(?=/|$)",
-        "/{id}")
+            replace_regex(
+                tolower(tostring(split(uri, "?")[0])),
+                @"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                "{guid}"),
+            @"/\d+(/|$)",
+            @"/{id}\1"),
+        @"/\d+(/|$)",
+        @"/{id}\1")
 };
 let ClassifyFamily = (p:string) {
     case(

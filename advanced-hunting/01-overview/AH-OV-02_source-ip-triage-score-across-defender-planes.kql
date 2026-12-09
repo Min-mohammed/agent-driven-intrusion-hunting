@@ -24,7 +24,7 @@ let Signals = union isfuzzy=true
     (
     EntraIdSignInEvents
     | where Timestamp > ago(Lookback)
-    | where isnotempty(IPAddress) and ipv4_is_private(IPAddress) == false
+    | where isnotempty(IPAddress) and (ipv4_is_private(IPAddress) != true and IPAddress != "::1" and not(IPAddress startswith "fe80:") and not(IPAddress startswith "fc") and not(IPAddress startswith "fd"))
     | where ErrorCode in (50126, 50053, 50034, 50055, 50056, 50057)
     | summarize count(), Fails = count(), Users = dcount(AccountUpn), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IPAddress
     | where Fails >= SprayMinFailures and Users >= SprayMinUsers
@@ -33,7 +33,7 @@ let Signals = union isfuzzy=true
     (
     EntraIdSignInEvents
     | where Timestamp > ago(Lookback)
-    | where isnotempty(IPAddress) and ipv4_is_private(IPAddress) == false
+    | where isnotempty(IPAddress) and (ipv4_is_private(IPAddress) != true and IPAddress != "::1" and not(IPAddress startswith "fe80:") and not(IPAddress startswith "fc") and not(IPAddress startswith "fd"))
     | where ErrorCode in (50126, 50053, 50034, 50055, 50056, 50057)
     | summarize count(), Fails = count(), Users = dcount(AccountUpn) by IPAddress, Minute = bin(Timestamp, 1m)
     | summarize count(), PeakFails = max(Fails), PeakUsers = max(Users), FirstSeen = min(Minute), LastSeen = max(Minute) by IPAddress
@@ -43,7 +43,7 @@ let Signals = union isfuzzy=true
     (
     EntraIdSignInEvents
     | where Timestamp > ago(Lookback)
-    | where isnotempty(IPAddress) and ipv4_is_private(IPAddress) == false
+    | where isnotempty(IPAddress) and (ipv4_is_private(IPAddress) != true and IPAddress != "::1" and not(IPAddress startswith "fe80:") and not(IPAddress startswith "fc") and not(IPAddress startswith "fd"))
     | where UserAgent has_any (ToolUserAgentMarkers)
     | summarize count(), Hits = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IPAddress
     | project IPAddress, Entity = IPAddress, Plane = "User sign-in", Signal = strcat(tostring(Hits), " sign-ins with a reported tool user agent"), Points = tolong(15), FirstSeen, LastSeen
@@ -58,7 +58,7 @@ let Signals = union isfuzzy=true
     (
     EntraIdSpnSignInEvents
     | where Timestamp > ago(Lookback)
-    | where isnotempty(IPAddress) and ipv4_is_private(IPAddress) == false
+    | where isnotempty(IPAddress) and (ipv4_is_private(IPAddress) != true and IPAddress != "::1" and not(IPAddress startswith "fe80:") and not(IPAddress startswith "fc") and not(IPAddress startswith "fd"))
     | summarize count(), FailApps = dcountif(ApplicationId, ErrorCode in (7000215, 7000222, 700027, 700016, 7000112, 7000218)), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IPAddress
     | where FailApps >= SpraySpMinApps
     | project IPAddress, Entity = IPAddress, Plane = "Workload sign-in", Signal = strcat("credential failures against ", tostring(FailApps), " applications"), Points = tolong(20), FirstSeen, LastSeen
@@ -66,7 +66,7 @@ let Signals = union isfuzzy=true
     (
     EntraIdSpnSignInEvents
     | where Timestamp > ago(Lookback)
-    | where isnotempty(IPAddress) and ipv4_is_private(IPAddress) == false
+    | where isnotempty(IPAddress) and (ipv4_is_private(IPAddress) != true and IPAddress != "::1" and not(IPAddress startswith "fe80:") and not(IPAddress startswith "fc") and not(IPAddress startswith "fd"))
     | summarize count(), FailApps = dcountif(ApplicationId, ErrorCode in (7000215, 7000222, 700027, 700016, 7000112, 7000218)), OkApps = dcountif(ApplicationId, ErrorCode == 0), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IPAddress
     | where FailApps > 0 and OkApps > 0
     | project IPAddress, Entity = IPAddress, Plane = "Workload sign-in", Signal = "credential failures and a successful application sign-in from the same address", Points = iff(FailApps >= SpraySpMinApps, tolong(20), tolong(10)), FirstSeen, LastSeen
@@ -74,7 +74,7 @@ let Signals = union isfuzzy=true
     (
     EntraIdSpnSignInEvents
     | where Timestamp > ago(Lookback)
-    | where isnotempty(IPAddress) and ipv4_is_private(IPAddress) == false
+    | where isnotempty(IPAddress) and (ipv4_is_private(IPAddress) != true and IPAddress != "::1" and not(IPAddress startswith "fe80:") and not(IPAddress startswith "fc") and not(IPAddress startswith "fd"))
     | where ErrorCode in (7000215, 7000222, 700027, 700016, 7000112, 7000218)
     | summarize count(), FailApps = dcount(ApplicationId) by IPAddress, Minute = bin(Timestamp, 1m)
     | summarize count(), PeakApps = max(FailApps), FirstSeen = min(Minute), LastSeen = max(Minute) by IPAddress
@@ -84,7 +84,7 @@ let Signals = union isfuzzy=true
     (
     EntraIdSpnSignInEvents
     | where Timestamp > ago(Lookback)
-    | where isnotempty(IPAddress) and ipv4_is_private(IPAddress) == false
+    | where isnotempty(IPAddress) and (ipv4_is_private(IPAddress) != true and IPAddress != "::1" and not(IPAddress startswith "fe80:") and not(IPAddress startswith "fc") and not(IPAddress startswith "fd"))
     | where UserAgent has_any (ToolUserAgentMarkers)
     | summarize count(), Hits = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IPAddress
     | project IPAddress, Entity = IPAddress, Plane = "Workload sign-in", Signal = strcat(tostring(Hits), " service principal sign-ins with a reported tool user agent"), Points = tolong(15), FirstSeen, LastSeen
@@ -99,7 +99,7 @@ let Signals = union isfuzzy=true
     (
     GraphAPIAuditEvents
     | where Timestamp > ago(Lookback)
-    | where isnotempty(IpAddress) and ipv4_is_private(IpAddress) == false
+    | where isnotempty(IpAddress) and (ipv4_is_private(IpAddress) != true and IpAddress != "::1" and not(IpAddress startswith "fe80:") and not(IpAddress startswith "fc") and not(IpAddress startswith "fd"))
     | summarize count(), Paths = dcount(tostring(split(RequestUri, "?")[0])) by IpAddress, Minute = bin(Timestamp, 1m)
     | summarize count(), PeakPaths = max(Paths), FirstSeen = min(Minute), LastSeen = max(Minute) by IpAddress
     | where PeakPaths >= GraphBurstMinPaths
@@ -108,7 +108,7 @@ let Signals = union isfuzzy=true
     (
     GraphAPIAuditEvents
     | where Timestamp > ago(Lookback)
-    | where isnotempty(IpAddress) and ipv4_is_private(IpAddress) == false
+    | where isnotempty(IpAddress) and (ipv4_is_private(IpAddress) != true and IpAddress != "::1" and not(IpAddress startswith "fe80:") and not(IpAddress startswith "fc") and not(IpAddress startswith "fd"))
     | summarize count(), Requests = count(), Denied = countif(ResponseStatusCode in ("401", "403")), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IpAddress
     | where Requests >= GraphMinRequests and 100.0 * Denied / Requests >= DeniedRatioPct
     | project IpAddress, Entity = IpAddress, Plane = "Microsoft Graph", Signal = strcat(tostring(Denied), " denied Graph requests of ", tostring(Requests)), Points = tolong(10), FirstSeen, LastSeen
@@ -123,7 +123,7 @@ let Signals = union isfuzzy=true
     (
     CloudAppEvents
     | where Timestamp > ago(Lookback)
-    | where isnotempty(IPAddress) and ipv4_is_private(IPAddress) == false
+    | where isnotempty(IPAddress) and (ipv4_is_private(IPAddress) != true and IPAddress != "::1" and not(IPAddress startswith "fe80:") and not(IPAddress startswith "fc") and not(IPAddress startswith "fd"))
     | where UserAgent has_any (ToolUserAgentMarkers)
     | summarize count(), Hits = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IPAddress
     | project IPAddress, Entity = IPAddress, Plane = "Cloud app", Signal = strcat(tostring(Hits), " cloud app events with a reported tool user agent"), Points = tolong(15), FirstSeen, LastSeen
@@ -131,7 +131,7 @@ let Signals = union isfuzzy=true
     (
     CloudAppEvents
     | where Timestamp > ago(Lookback)
-    | where isnotempty(IPAddress) and ipv4_is_private(IPAddress) == false
+    | where isnotempty(IPAddress) and (ipv4_is_private(IPAddress) != true and IPAddress != "::1" and not(IPAddress startswith "fe80:") and not(IPAddress startswith "fc") and not(IPAddress startswith "fd"))
     | where UserAgent has_any (SecondSignalUserAgents) and not(UserAgent has_any (ToolUserAgentMarkers))
     | summarize count(), Hits = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IPAddress
     | project IPAddress, Entity = IPAddress, Plane = "Cloud app", Signal = strcat(tostring(Hits), " cloud app events with a secondary agent user agent"), Points = tolong(10), FirstSeen, LastSeen
@@ -139,7 +139,7 @@ let Signals = union isfuzzy=true
     (
     CloudAppEvents
     | where Timestamp > ago(Lookback)
-    | where isnotempty(IPAddress) and ipv4_is_private(IPAddress) == false
+    | where isnotempty(IPAddress) and (ipv4_is_private(IPAddress) != true and IPAddress != "::1" and not(IPAddress startswith "fe80:") and not(IPAddress startswith "fc") and not(IPAddress startswith "fd"))
     | where ObjectName has_any (ProbeNameMarkers) or ObjectName has_any (ConfigFileNames)
     | summarize count(), Hits = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IPAddress
     | project IPAddress, Entity = IPAddress, Plane = "Cloud app", Signal = strcat(tostring(Hits), " cloud app objects matching a probe name or config file name"), Points = tolong(15), FirstSeen, LastSeen
@@ -169,7 +169,7 @@ let Signals = union isfuzzy=true
     (
     AlertEvidence
     | where Timestamp > ago(Lookback)
-    | where EntityType =~ "Ip" and isnotempty(RemoteIP) and ipv4_is_private(RemoteIP) == false
+    | where EntityType =~ "Ip" and isnotempty(RemoteIP) and (ipv4_is_private(RemoteIP) != true and RemoteIP != "::1" and not(RemoteIP startswith "fe80:") and not(RemoteIP startswith "fc") and not(RemoteIP startswith "fd"))
     | join kind=inner (
         AlertInfo
         | where Timestamp > ago(Lookback)

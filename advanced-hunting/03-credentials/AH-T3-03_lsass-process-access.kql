@@ -11,9 +11,9 @@ DeviceEvents
 | where FileName =~ "lsass.exe"
 | extend SourceProcess = InitiatingProcessFileName
 | where SourceProcess !in~ (LsassAccessExclusions)
-| extend Access = tostring(parse_json(AdditionalFields).DesiredAccess)
+| extend AccessNum = toint(parse_json(AdditionalFields).DesiredAccess), Access = tostring(parse_json(AdditionalFields).DesiredAccess)
 | extend Account = strcat(InitiatingProcessAccountDomain, @"\", InitiatingProcessAccountName)
-| extend Severity = iff(Access has "1F0FFF" or Access has "1010" or Access has "1410" or Access has "1FFFFF", "Critical", "High")
+| extend Severity = iff(AccessNum in (0x1F0FFF, 0x1010, 0x1410, 0x1FFFFF) or Access in~ ("0x1F0FFF", "0x1010", "0x1410", "0x1FFFFF"), "Critical", "High")
 | extend TimestampUtc = strcat(format_datetime(Timestamp, "yyyy-MM-dd HH:mm:ss"), "Z")
 | project Severity, TimestampUtc, Timestamp, DeviceName, DeviceId, Account, SourceProcess, InitiatingProcessFolderPath, Access, InitiatingProcessCommandLine, InitiatingProcessSHA256
 | sort by Timestamp desc

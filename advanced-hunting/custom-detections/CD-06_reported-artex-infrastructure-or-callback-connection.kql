@@ -10,7 +10,7 @@ DeviceNetworkEvents
     or ActionType =~ "ConnectionAttempt"
     or ActionType =~ "ConnectionFailed"
     or ActionType =~ "InboundConnectionAccepted"
-| where RemoteIP in (dynamic([
+| where RemoteIP in (
     "144.172.64.60",
     "144.172.64.99",
     "144.172.64.128",
@@ -138,7 +138,7 @@ DeviceNetworkEvents
     "95.40.73.129",
     "118.100.234.120",
     "74.211.97.67"
-]))
+)
     or RemoteUrl matches regex "(?i)artex\\.lol|staging\\.artex\\.lol|artex\\.tokena2b\\.top|artex\\.ok7777\\.eu\\.cc|artex\\.noog2infra\\.site|xcai\\.pro|vietnam852\\.com|zhzy999\\.net|jiancai008\\.com|b8t\\.shop|carbonato\\-proxy\\-drab\\.vercel\\.app|carbonato\\-proxy\\-zeta\\-2\\.vercel\\.app|carbonato\\-proxy\\-zeta\\.vercel\\.app|cdn\\.js\\-static\\.com|cdn\\.netlfjs\\.com|code\\.newcli\\.com|down\\.zhzy999\\.net|fastcdn\\.bar|ftp\\.vietnam852\\.com|ftp\\.zhzy999\\.net"
     or InitiatingProcessCommandLine matches regex "(?i)artex\\.lol|staging\\.artex\\.lol|artex\\.tokena2b\\.top|artex\\.ok7777\\.eu\\.cc|artex\\.noog2infra\\.site|xcai\\.pro|vietnam852\\.com|zhzy999\\.net|jiancai008\\.com|b8t\\.shop|carbonato\\-proxy\\-drab\\.vercel\\.app|carbonato\\-proxy\\-zeta\\-2\\.vercel\\.app|carbonato\\-proxy\\-zeta\\.vercel\\.app|cdn\\.js\\-static\\.com|cdn\\.netlfjs\\.com|code\\.newcli\\.com|down\\.zhzy999\\.net|fastcdn\\.bar|ftp\\.vietnam852\\.com|ftp\\.zhzy999\\.net"
     or RemoteUrl matches regex "(?i)js\\-static\\.com|jsnetlify\\.com|medbooksource\\.com|media\\.fastcdn\\.bar|netlifyjs\\.com|newssjs\\.com|nginxmysql\\.com|redhatupdating432\\.dnsrd\\.com|server\\.vietnam852\\.com|site\\.jiancai008\\.com|site\\.vietnam852\\.com|sqlserver\\-sqlite\\.com|static\\-js\\.com|strix\\.gateway\\.scarf\\.sh|traffic\\-analyzer\\.net|update\\.pentagi\\.com|www\\.ddduuuppp\\.com|www\\.zhzy999\\.net|x1opay\\.co|logs\\.aliasrobotics\\.com"

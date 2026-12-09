@@ -3,7 +3,7 @@
 // PURPOSE: One Microsoft Graph access token was accepted from more than one IP address, excluding a single IPv4 and IPv6 pair.
 // FREQUENCY: Hourly
 // SEVERITY: High
-// IMPACTED ASSETS: Service Principal
+// IMPACTED ASSETS: User (map AccountObjectId; map ApplicationId as OAuth Application in Related Evidence)
 // TABLES: GraphAPIAuditEvents
 GraphAPIAuditEvents
 | where isnotempty(UniqueTokenIdentifier) and isnotempty(IpAddress) and ResponseStatusCode startswith "2"

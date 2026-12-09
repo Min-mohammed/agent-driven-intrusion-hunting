@@ -44,7 +44,7 @@ CD-08 returns `ServicePrincipalId`, `ServicePrincipalName`, `ApplicationId`, `IP
 
 CD-09 returns `AccountObjectId`, `ServicePrincipalId`, `ApplicationId`, `UniqueTokenIdentifier`, `IpCount`, and `IpAddresses`. The summarize keeps the latest event with `(Timestamp, ReportId) = arg_max(Timestamp, ReportId)`. Graph stores the client address in `IpAddress`, not `IPAddress`. `ResponseStatusCode` is a string. The rule keeps calls whose status starts with `2`.
 
-Map `DeviceId` as the device on CD-01 through CD-07. Map `ServicePrincipalId` as the service principal on CD-08 and CD-09. On CD-09, also map `AccountObjectId` if you want delegated user tokens grouped as users. Map `AccountObjectId` as the user on CD-10.
+Map `DeviceId` as the Device impacted asset on CD-01 through CD-07. Defender XDR does not have a `Service Principal` impacted-asset entity type; on CD-08, map `ApplicationId` or `ServicePrincipalId` as an OAuth Application under Related Evidence (and `IPAddress` as IP Related Evidence). On CD-09, map `AccountObjectId` as the User impacted asset for delegated tokens and `ApplicationId` as OAuth Application Related Evidence. Map `AccountObjectId` as the User impacted asset on CD-10.
 
 ## Tuning already in the rules
 
@@ -69,6 +69,6 @@ The table lists the frequency, severity, MITRE techniques, and impacted asset fo
 | CD-05 Web server writing script or ARTEX tooling file | Continuous (NRT) | High | T1505.003, T1105, T1036 | Device |
 | CD-06 Reported ARTEX infrastructure or callback connection | Continuous (NRT) | High | T1071, T1105 | Device |
 | CD-07 Reported ARTEX file hash execution | Continuous (NRT) | Critical | T1204, T1059 | Device |
-| CD-08 Service principal sign-in from reported infrastructure or tool user agent | Hourly | High | T1078.004, T1071 | Service Principal |
-| CD-09 Graph API token used from multiple IPs | Hourly | High | T1528, T1550.001 | Service Principal |
+| CD-08 Service principal sign-in from reported infrastructure or tool user agent | Hourly | High | T1078.004, T1071 | Cloud Application (OAuth Application Related Evidence) |
+| CD-09 Graph API token used from multiple IPs | Hourly | High | T1528, T1550.001 | User (delegated) / OAuth Application Related Evidence |
 | CD-10 Entra sign-in with offensive tool user agent | Hourly | High | T1078.004, T1071 | User |

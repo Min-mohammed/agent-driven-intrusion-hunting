@@ -20,9 +20,9 @@ EntraIdSpnSignInEvents
 | extend IsReportedIP = IPAddress in (ReportedInfraIPs) or IPAddress in (SuspectIPs)
 | extend IsSuspectApp = ApplicationId in~ (SuspectAppIds)
 | extend IsVendorReviewApp = ApplicationId in~ (VendorAppIds)
-| join kind=leftanti BaselinePairs on ApplicationId, IPAddress
+| join kind=leftouter (BaselinePairs | extend InBaseline = true) on ApplicationId, IPAddress
 | extend AppHasBaseline = iff(ApplicationId in (BaselineApps), "Yes", "No")
-| where IsReportedIP or IsSuspectApp or IsVendorReviewApp or (ErrorCode == 0 and AppHasBaseline == "Yes")
+| where IsReportedIP or IsSuspectApp or IsVendorReviewApp or (ErrorCode == 0 and AppHasBaseline == "Yes" and isnull(InBaseline))
 | summarize SignIns = count(), Succeeded = countif(ErrorCode == 0), Failed = countif(ErrorCode != 0), Resources = make_set(ResourceDisplayName, 15), Countries = make_set(Country, 5), UserAgents = make_set(UserAgent, 5), FirstSeen = min(Timestamp), LastSeen = max(Timestamp), ManagedIdentity = max(toint(IsManagedIdentity)) by ServicePrincipalName, ServicePrincipalId, ApplicationId, IPAddress, IsReportedIP, IsSuspectApp, IsVendorReviewApp, AppHasBaseline
 | extend Reason = case(
     IsReportedIP, "Reported or suspect IP",

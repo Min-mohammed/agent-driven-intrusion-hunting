@@ -18,9 +18,9 @@ DeviceInfo
 | summarize count(), FacingRecords = count(), FacingReason = take_any(tostring(parse_json(AdditionalFields).InternetFacingReason)), arg_max(Timestamp, DeviceName, OSPlatform, DeviceType, PublicIP, OnboardingStatus) by DeviceId
 | join kind=leftouter Proc on DeviceId
 | join kind=leftouter Net on DeviceId
-| extend ProcEvents, ProcEvents = coalesce(ProcEvents, tolong(0)), NetEvents = coalesce(NetEvents, tolong(0))
-| extend ProcEvents, ProcessTelemetry = iff(ProcEvents > 0, "Present", "Missing: no process events in lookback"), NetworkTelemetry = iff(NetEvents > 0, "Present", "Missing: no network events in lookback")
-| extend ProcEvents, Severity = case(ProcEvents == 0 and NetEvents == 0, "High", ProcEvents == 0 or NetEvents == 0, "Medium", "Low")
+| extend ProcEvents = coalesce(ProcEvents, tolong(0)), NetEvents = coalesce(NetEvents, tolong(0))
+| extend ProcessTelemetry = iff(ProcEvents > 0, "Present", "Missing: no process events in lookback"), NetworkTelemetry = iff(NetEvents > 0, "Present", "Missing: no network events in lookback")
+| extend Severity = case(ProcEvents == 0 and NetEvents == 0, "High", ProcEvents == 0 or NetEvents == 0, "Medium", "Low")
 | project Severity, Device = DeviceName, DeviceId, ["OS Platform"] = OSPlatform, ["Device Type"] = DeviceType, ["Public IP"] = PublicIP, ["Onboarding Status"] = OnboardingStatus, ["Internet-Facing Reason"] = FacingReason, ["Process Events"] = ProcEvents, ["Network Events"] = NetEvents, ["Process Telemetry"] = ProcessTelemetry, ["Network Telemetry"] = NetworkTelemetry, ["Last Device Record (UTC)"] = format_datetime(Timestamp, "yyyy-MM-dd HH:mm:ss")
 | extend Severity, SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4)
 | sort by SeverityRank asc, ["Process Events"] asc, ["Network Events"] asc

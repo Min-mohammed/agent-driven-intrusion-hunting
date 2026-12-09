@@ -20,60 +20,75 @@ let Hits = union
     DeviceNetworkEvents
     | where Timestamp > ago(Lookback)
     | where RemoteIP in~ (HuntIPs) or RemoteUrl has_any (HuntDomains) or InitiatingProcessCommandLine has_any (HuntDomains) or InitiatingProcessAccountUpn in~ (SuspectAccounts) or InitiatingProcessAccountName in~ (SuspectAccounts)
-    | project Timestamp, Source = "DeviceNetworkEvents", Entity = DeviceName, Actor = coalesce(InitiatingProcessAccountUpn, InitiatingProcessAccountName), IP = RemoteIP, DomainText = substring(strcat(RemoteUrl, " ", InitiatingProcessCommandLine), 0, 220), Account = coalesce(InitiatingProcessAccountUpn, InitiatingProcessAccountName), AppId = "", TokenId = "", Detail = strcat(ActionType, " ", InitiatingProcessFileName)
+    | extend IndicatorType = case(RemoteIP in~ (HuntIPs), "IP", InitiatingProcessAccountUpn in~ (SuspectAccounts) or InitiatingProcessAccountName in~ (SuspectAccounts), "Account", "Domain")
+    | extend Indicator = case(IndicatorType == "IP", RemoteIP, IndicatorType == "Account", iff(InitiatingProcessAccountUpn in~ (SuspectAccounts), InitiatingProcessAccountUpn, InitiatingProcessAccountName), iff(RemoteUrl has_any (HuntDomains), substring(RemoteUrl, 0, 220), substring(InitiatingProcessCommandLine, 0, 220)))
+    | project Timestamp, Source = "DeviceNetworkEvents", IndicatorType, Indicator, Entity = DeviceName, Actor = coalesce(InitiatingProcessAccountUpn, InitiatingProcessAccountName), Detail = strcat(ActionType, " ", InitiatingProcessFileName)
 ),
 (
     DeviceLogonEvents
     | where Timestamp > ago(Lookback)
     | where RemoteIP in~ (HuntIPs) or AccountName in~ (SuspectAccounts) or InitiatingProcessAccountUpn in~ (SuspectAccounts) or InitiatingProcessAccountObjectId in~ (SuspectAccounts)
-    | project Timestamp, Source = "DeviceLogonEvents", Entity = DeviceName, Actor = strcat(AccountDomain, @"\", AccountName), IP = RemoteIP, DomainText = "", Account = coalesce(InitiatingProcessAccountUpn, AccountName), AppId = "", TokenId = "", Detail = strcat(ActionType, " ", LogonType, " ", FailureReason)
+    | extend IndicatorType = iff(RemoteIP in~ (HuntIPs), "IP", "Account")
+    | extend Indicator = case(IndicatorType == "IP", RemoteIP, AccountName in~ (SuspectAccounts), AccountName, InitiatingProcessAccountUpn in~ (SuspectAccounts), InitiatingProcessAccountUpn, InitiatingProcessAccountObjectId)
+    | project Timestamp, Source = "DeviceLogonEvents", IndicatorType, Indicator, Entity = DeviceName, Actor = strcat(AccountDomain, @"\", AccountName), Detail = strcat(ActionType, " ", LogonType, " ", FailureReason)
 ),
 (
     DeviceProcessEvents
     | where Timestamp > ago(Lookback)
     | where ProcessCommandLine has_any (HuntDomains) or InitiatingProcessCommandLine has_any (HuntDomains) or AccountUpn in~ (SuspectAccounts) or AccountName in~ (SuspectAccounts) or AccountObjectId in~ (SuspectAccounts)
-    | project Timestamp, Source = "DeviceProcessEvents", Entity = DeviceName, Actor = coalesce(AccountUpn, AccountName), IP = "", DomainText = substring(strcat(ProcessCommandLine, " ", InitiatingProcessCommandLine), 0, 220), Account = coalesce(AccountUpn, AccountName), AppId = "", TokenId = "", Detail = FileName
+    | extend IndicatorType = iff(AccountUpn in~ (SuspectAccounts) or AccountName in~ (SuspectAccounts) or AccountObjectId in~ (SuspectAccounts), "Account", "Domain")
+    | extend Indicator = case(IndicatorType == "Account", case(AccountUpn in~ (SuspectAccounts), AccountUpn, AccountName in~ (SuspectAccounts), AccountName, AccountObjectId), ProcessCommandLine has_any (HuntDomains), substring(ProcessCommandLine, 0, 220), substring(InitiatingProcessCommandLine, 0, 220))
+    | project Timestamp, Source = "DeviceProcessEvents", IndicatorType, Indicator, Entity = DeviceName, Actor = coalesce(AccountUpn, AccountName), Detail = FileName
 ),
 (
     IdentityLogonEvents
     | where Timestamp > ago(Lookback)
     | where IPAddress in~ (HuntIPs) or DestinationIPAddress in~ (HuntIPs) or AccountUpn in~ (SuspectAccounts) or AccountName in~ (SuspectAccounts) or AccountObjectId in~ (SuspectAccounts)
-    | project Timestamp, Source = "IdentityLogonEvents", Entity = coalesce(DeviceName, DestinationDeviceName), Actor = coalesce(AccountUpn, AccountName), IP = coalesce(IPAddress, DestinationIPAddress), DomainText = "", Account = coalesce(AccountUpn, AccountName), AppId = "", TokenId = "", Detail = strcat(ActionType, " ", Application)
+    | extend IndicatorType = iff(IPAddress in~ (HuntIPs) or DestinationIPAddress in~ (HuntIPs), "IP", "Account")
+    | extend Indicator = case(IPAddress in~ (HuntIPs), IPAddress, DestinationIPAddress in~ (HuntIPs), DestinationIPAddress, AccountUpn in~ (SuspectAccounts), AccountUpn, AccountName in~ (SuspectAccounts), AccountName, AccountObjectId)
+    | project Timestamp, Source = "IdentityLogonEvents", IndicatorType, Indicator, Entity = coalesce(DeviceName, DestinationDeviceName), Actor = coalesce(AccountUpn, AccountName), Detail = strcat(ActionType, " ", Application)
 ),
 (
     EntraIdSignInEvents
     | where Timestamp > ago(Lookback)
     | where IPAddress in~ (HuntIPs) or AccountUpn in~ (SuspectAccounts) or AccountObjectId in~ (SuspectAccounts) or ApplicationId in~ (SuspectAppIds) or UniqueTokenId in~ (SuspectTokenIds)
-    | project Timestamp, Source = "EntraIdSignInEvents", Entity = coalesce(AccountUpn, DeviceName), Actor = AccountUpn, IP = IPAddress, DomainText = "", Account = AccountUpn, AppId = ApplicationId, TokenId = UniqueTokenId, Detail = strcat(Application, " ErrorCode=", ErrorCode)
+    | extend IndicatorType = case(IPAddress in~ (HuntIPs), "IP", ApplicationId in~ (SuspectAppIds), "App ID", UniqueTokenId in~ (SuspectTokenIds), "Token ID", "Account")
+    | extend Indicator = case(IndicatorType == "IP", IPAddress, IndicatorType == "App ID", ApplicationId, IndicatorType == "Token ID", UniqueTokenId, AccountUpn in~ (SuspectAccounts), AccountUpn, AccountObjectId)
+    | project Timestamp, Source = "EntraIdSignInEvents", IndicatorType, Indicator, Entity = coalesce(AccountUpn, DeviceName), Actor = AccountUpn, Detail = strcat(Application, " ErrorCode=", ErrorCode)
 ),
 (
     EntraIdSpnSignInEvents
     | where Timestamp > ago(Lookback)
     | where IPAddress in~ (HuntIPs) or ApplicationId in~ (SuspectAppIds) or ServicePrincipalId in~ (SuspectAppIds) or UniqueTokenId in~ (SuspectTokenIds)
-    | project Timestamp, Source = "EntraIdSpnSignInEvents", Entity = ServicePrincipalName, Actor = ApplicationId, IP = IPAddress, DomainText = "", Account = ServicePrincipalId, AppId = ApplicationId, TokenId = UniqueTokenId, Detail = strcat(ResourceDisplayName, " ErrorCode=", ErrorCode)
+    | extend IndicatorType = case(IPAddress in~ (HuntIPs), "IP", UniqueTokenId in~ (SuspectTokenIds), "Token ID", "App ID")
+    | extend Indicator = case(IndicatorType == "IP", IPAddress, IndicatorType == "Token ID", UniqueTokenId, ApplicationId in~ (SuspectAppIds), ApplicationId, ServicePrincipalId)
+    | project Timestamp, Source = "EntraIdSpnSignInEvents", IndicatorType, Indicator, Entity = ServicePrincipalName, Actor = ApplicationId, Detail = strcat(ResourceDisplayName, " ErrorCode=", ErrorCode)
 ),
 (
     GraphAPIAuditEvents
     | where Timestamp > ago(Lookback)
     | where IpAddress in~ (HuntIPs) or ApplicationId in~ (SuspectAppIds) or ServicePrincipalId in~ (SuspectAppIds) or AccountObjectId in~ (SuspectAccounts) or UniqueTokenIdentifier in~ (SuspectTokenIds) or RequestUri has_any (HuntDomains)
-    | project Timestamp, Source = "GraphAPIAuditEvents", Entity = coalesce(AccountObjectId, ServicePrincipalId, ApplicationId), Actor = ApplicationId, IP = IpAddress, DomainText = substring(RequestUri, 0, 220), Account = AccountObjectId, AppId = ApplicationId, TokenId = UniqueTokenIdentifier, Detail = strcat(RequestMethod, " ", ResponseStatusCode)
+    | extend IndicatorType = case(IpAddress in~ (HuntIPs), "IP", ApplicationId in~ (SuspectAppIds) or ServicePrincipalId in~ (SuspectAppIds), "App ID", UniqueTokenIdentifier in~ (SuspectTokenIds), "Token ID", AccountObjectId in~ (SuspectAccounts), "Account", "Domain")
+    | extend Indicator = case(IndicatorType == "IP", IpAddress, IndicatorType == "App ID", iff(ApplicationId in~ (SuspectAppIds), ApplicationId, ServicePrincipalId), IndicatorType == "Token ID", UniqueTokenIdentifier, IndicatorType == "Account", AccountObjectId, substring(RequestUri, 0, 220))
+    | project Timestamp, Source = "GraphAPIAuditEvents", IndicatorType, Indicator, Entity = coalesce(AccountObjectId, ServicePrincipalId, ApplicationId), Actor = ApplicationId, Detail = strcat(RequestMethod, " ", ResponseStatusCode)
 ),
 (
     CloudAppEvents
     | where Timestamp > ago(Lookback)
     | where IPAddress in~ (HuntIPs) or AccountId in~ (SuspectAccounts) or AccountObjectId in~ (SuspectAccounts) or AccountDisplayName in~ (SuspectAccounts) or OAuthAppId in~ (SuspectAppIds) or ObjectName has_any (HuntDomains) or ObjectId has_any (HuntDomains) or tostring(RawEventData) has_any (HuntDomains)
-    | project Timestamp, Source = "CloudAppEvents", Entity = coalesce(AccountId, AccountDisplayName), Actor = coalesce(AccountId, AccountDisplayName), IP = IPAddress, DomainText = substring(strcat(ObjectName, " ", ObjectId), 0, 220), Account = coalesce(AccountId, AccountObjectId), AppId = OAuthAppId, TokenId = "", Detail = strcat(Application, " ", ActionType)
+    | extend IndicatorType = case(IPAddress in~ (HuntIPs), "IP", OAuthAppId in~ (SuspectAppIds), "App ID", AccountId in~ (SuspectAccounts) or AccountObjectId in~ (SuspectAccounts) or AccountDisplayName in~ (SuspectAccounts), "Account", "Domain")
+    | extend Indicator = case(IndicatorType == "IP", IPAddress, IndicatorType == "App ID", OAuthAppId, IndicatorType == "Account", case(AccountId in~ (SuspectAccounts), AccountId, AccountObjectId in~ (SuspectAccounts), AccountObjectId, AccountDisplayName), ObjectName has_any (HuntDomains), substring(ObjectName, 0, 220), ObjectId has_any (HuntDomains), substring(ObjectId, 0, 220), substring(tostring(RawEventData), 0, 220))
+    | project Timestamp, Source = "CloudAppEvents", IndicatorType, Indicator, Entity = coalesce(AccountId, AccountDisplayName), Actor = coalesce(AccountId, AccountDisplayName), Detail = strcat(Application, " ", ActionType)
 ),
 (
     AlertEvidence
     | where Timestamp > ago(Lookback)
     | where RemoteIP in~ (HuntIPs) or RemoteUrl has_any (HuntDomains) or AccountUpn in~ (SuspectAccounts) or AccountName in~ (SuspectAccounts) or AccountObjectId in~ (SuspectAccounts) or OAuthApplicationId in~ (SuspectAppIds) or ProcessCommandLine has_any (HuntDomains)
-    | project Timestamp, Source = "AlertEvidence", Entity = coalesce(DeviceName, AccountUpn, AccountName), Actor = coalesce(AccountUpn, AccountName), IP = RemoteIP, DomainText = substring(strcat(RemoteUrl, " ", ProcessCommandLine), 0, 220), Account = coalesce(AccountUpn, AccountName), AppId = OAuthApplicationId, TokenId = "", Detail = Title
+    | extend IndicatorType = case(RemoteIP in~ (HuntIPs), "IP", OAuthApplicationId in~ (SuspectAppIds), "App ID", AccountUpn in~ (SuspectAccounts) or AccountName in~ (SuspectAccounts) or AccountObjectId in~ (SuspectAccounts), "Account", "Domain")
+    | extend Indicator = case(IndicatorType == "IP", RemoteIP, IndicatorType == "App ID", OAuthApplicationId, IndicatorType == "Account", case(AccountUpn in~ (SuspectAccounts), AccountUpn, AccountName in~ (SuspectAccounts), AccountName, AccountObjectId), RemoteUrl has_any (HuntDomains), substring(RemoteUrl, 0, 220), substring(ProcessCommandLine, 0, 220))
+    | project Timestamp, Source = "AlertEvidence", IndicatorType, Indicator, Entity = coalesce(DeviceName, AccountUpn, AccountName), Actor = coalesce(AccountUpn, AccountName), Detail = Title
 );
 Hits
-| extend IndicatorType = case(isnotempty(IP) and IP in~ (HuntIPs), "IP", isnotempty(AppId) and AppId in~ (SuspectAppIds), "App ID", isnotempty(TokenId) and TokenId in~ (SuspectTokenIds), "Token ID", isnotempty(Account) and Account in~ (SuspectAccounts), "Account", DomainText has_any (HuntDomains), "Domain", "Other")
-| extend Indicator = case(IndicatorType == "IP", IP, IndicatorType == "App ID", AppId, IndicatorType == "Token ID", TokenId, IndicatorType == "Account", Account, DomainText)
-| where IndicatorType != "Other"
 | summarize Events = count(), Actors = make_set(Actor, 5), Samples = make_set(Detail, 3), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by Source, IndicatorType, Indicator, Entity
 | extend Timestamp = FirstSeen, Reported = iff(Indicator in~ (ReportedInfraIPs) or Indicator has_any (ReportedInfraDomains), "Yes", "No"), Severity = iff(Indicator in~ (ReportedInfraIPs) or Indicator has_any (ReportedInfraDomains), "High", "Medium"), TimestampUtc = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), LastSeenUtc = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), AfterContainment = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No")
 | project Severity, Timestamp, TimestampUtc, LastSeenUtc, AfterContainment, Source, IndicatorType, Indicator, Entity, Reported, Events, Actors, Samples

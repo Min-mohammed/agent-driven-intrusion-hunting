@@ -143,20 +143,20 @@ let Seen = union isfuzzy=true
     );
 Expected
 | join kind=leftouter Seen on TableName
-| extend Rows, Rows = coalesce(Rows, tolong(0))
-| extend TableName, Coverage = case(
+| extend Rows = coalesce(Rows, tolong(0))
+| extend Coverage = case(
     TableName == "IdentityInfo" and Rows > 0, "Snapshot present: no event Timestamp in the live schema",
     Rows == 0 or isnull(FirstSeen), "Not ingested",
     FirstSeen > ago(Lookback) + 1d, "Partial: first event is later than the start of the lookback",
     LastSeen < ago(2d), "Partial: no events in the last two days",
     "Covered")
-| extend TableName, CoveragePct = iff(TableName == "IdentityInfo", long(null), tolong(round(100.0 * todouble(coalesce(ActiveDays, tolong(0))) / WindowDays, 0)))
-| extend Tier, Severity = case(
+| extend CoveragePct = iff(TableName == "IdentityInfo", long(null), tolong(round(100.0 * todouble(coalesce(ActiveDays, tolong(0))) / WindowDays, 0)))
+| extend Severity = case(
     Tier == "Core" and Coverage == "Not ingested", "High",
     Tier == "Core" and Coverage startswith "Partial", "Medium",
     Tier == "High value" and Coverage == "Not ingested", "Medium",
     "Low")
-| extend Coverage, Note = case(
+| extend Note = case(
     Coverage startswith "Snapshot", "Active days cannot be computed because the live schema has no event Timestamp on this table",
     Coverage == "Not ingested", "No rows in the 30 day lookback",
     Coverage startswith "Partial: first", "Ingestion or retention does not cover the full lookback",

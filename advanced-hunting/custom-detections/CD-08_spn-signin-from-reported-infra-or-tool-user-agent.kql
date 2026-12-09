@@ -3,7 +3,7 @@
 // PURPOSE: A service principal signed in from a reported ARTEX address or with an offensive tool user agent.
 // FREQUENCY: Hourly
 // SEVERITY: High
-// IMPACTED ASSETS: Service Principal
+// IMPACTED ASSETS: Cloud Application (map ApplicationId as OAuth Application in Related Evidence)
 // TABLES: EntraIdSpnSignInEvents
 let ReportedInfraIPs = dynamic([
     "144.172.64.60",
