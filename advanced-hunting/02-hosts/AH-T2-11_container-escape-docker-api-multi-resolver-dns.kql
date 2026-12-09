@@ -1,0 +1,46 @@
+// HUNT: AH-T2-11 Container escape, Docker API and multi-resolver DNS
+// MITRE ATT&CK: T1611, T1059, T1046, T1071.004
+// PURPOSE: Finds nsenter host escapes, exposure or scanning of Docker API port 2375, and direct fan-out to five or more public DNS resolvers.
+// TYPE: Fingerprint
+// TABLES: DeviceProcessEvents, DeviceNetworkEvents, DeviceEvents
+let Lookback = 7d;
+let PublicResolverIPs = dynamic(["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9", "149.112.112.112", "208.67.222.222", "208.67.220.220", "127.0.0.1"]);
+let EscapeTools = dynamic(["curl", "wget", "crontab", "chattr", "authorized_keys", "systemctl", "rc.local"]);
+union isfuzzy=true
+    (
+    DeviceProcessEvents
+    | where Timestamp > ago(Lookback)
+    | where (ProcessCommandLine has "nsenter" and ProcessCommandLine matches regex @"-t\s+1\b" and ProcessCommandLine has "-m" and ProcessCommandLine has_any (EscapeTools)) or ProcessCommandLine matches regex @"\[200~|\[201~"
+    | extend ProcessCommandLine, Signal = iff(ProcessCommandLine has "nsenter", "Container host escape via nsenter", "Bracketed-paste terminal bytes in process command line")
+    | project Timestamp, Host = tostring(DeviceName), Signal, Process = tostring(FileName), Detail = substring(tostring(ProcessCommandLine), 0, 300)
+    ),
+    (
+    DeviceEvents
+    | where Timestamp > ago(Lookback)
+    | where ProcessCommandLine matches regex @"\[200~|\[201~" or AdditionalFields matches regex @"\[200~|\[201~"
+    | project Timestamp, Host = tostring(DeviceName), Signal = "Bracketed-paste terminal bytes in endpoint event", Process = tostring(FileName), Detail = strcat(tostring(ActionType), " ", substring(tostring(ProcessCommandLine), 0, 220))
+    ),
+    (
+    DeviceNetworkEvents
+    | where Timestamp > ago(Lookback)
+    | where (ActionType == "InboundConnectionAccepted" and LocalPort == 2375 and RemoteIPType =~ "Public") or (RemotePort == 2375 and ActionType in ("ConnectionSuccess", "ConnectionAttempt"))
+    | summarize count(), Peers = dcount(RemoteIP), Sample = make_set(RemoteIP, 10), FirstSeen = min(Timestamp), Process = take_any(tostring(InitiatingProcessFileName)) by DeviceName, ActionType
+    | where ActionType == "InboundConnectionAccepted" or Peers >= 20
+    | project FirstSeen, Timestamp = FirstSeen, Host = tostring(DeviceName), Signal = iff(ActionType == "InboundConnectionAccepted", "Container API port 2375 reached from the internet", "Scanning for exposed container APIs on port 2375"), Process, Detail = strcat(tostring(Peers), " peers: ", strcat_array(Sample, ", "))
+    ),
+    (
+    DeviceNetworkEvents
+    | where Timestamp > ago(Lookback)
+    | where RemotePort == 53 and RemoteIP in (PublicResolverIPs) and RemoteIP != "127.0.0.1"
+    | summarize count(), Resolvers = dcount(RemoteIP), Queries = count(), FirstSeen = min(Timestamp), Process = take_any(tostring(InitiatingProcessFileName)) by DeviceName, Hour = bin(Timestamp, 1h)
+    | where Resolvers >= 5
+    | project FirstSeen, Timestamp = FirstSeen, Host = tostring(DeviceName), Signal = "Direct DNS fan-out to five or more public resolvers", Process, Detail = strcat(tostring(Resolvers), " resolvers, ", tostring(Queries), " queries")
+    )
+| summarize count(), Events = count(), Processes = make_set_if(Process, isnotempty(Process), 6), Samples = make_set(Detail, 6), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by Host, Signal
+| extend Signal, Severity = case(Signal startswith "Container host escape" or Signal startswith "Container API", "Critical", Signal startswith "Direct DNS" or Signal startswith "Scanning for", "High", "Medium")
+| project Severity, Host, Signal, Events, Processes = strcat_array(Processes, ", "), ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["First 6 Samples"] = strcat_array(Samples, " || ")
+| extend Severity, SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4)
+| sort by SeverityRank asc, Events desc
+| project-away SeverityRank
+| project-reorder Severity
+| take 100

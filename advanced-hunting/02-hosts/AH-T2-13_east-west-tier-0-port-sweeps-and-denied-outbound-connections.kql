@@ -1,0 +1,29 @@
+// HUNT: AH-T2-13 East-west tier-0 port sweeps and denied outbound connection bursts
+// MITRE ATT&CK: T1046, T1021, T1041
+// PURPOSE: Onboarded endpoints contacting three or more internal hosts or tier-0 administrative ports within 10 minutes, or generating bursts of failed outbound connections across five or more destinations or ports.
+// TYPE: Fingerprint
+// TABLES: DeviceNetworkEvents
+let Lookback = 7d;
+let Tier0Ports = dynamic([88, 135, 389, 445, 636, 3268, 3389, 5985, 5986]);
+let EastWest = DeviceNetworkEvents
+| where Timestamp > ago(Lookback)
+| where ActionType == "ConnectionSuccess" and RemoteIPType == "Private" and RemotePort in (Tier0Ports)
+| where isnotempty(RemoteIP)
+| summarize Targets = dcount(RemoteIP), Ports = dcount(RemotePort), Events = count(), PortList = make_set(tostring(RemotePort), 10), RemoteIPs = make_set(RemoteIP, 10), Processes = make_set(InitiatingProcessFileName, 6), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by DeviceName, LocalIP, Window = bin(Timestamp, 10m)
+| where Targets >= 3 or Ports >= 3
+| extend Signal = "East-west tier-0 port sweep";
+let DeniedBurst = DeviceNetworkEvents
+| where Timestamp > ago(Lookback)
+| where ActionType == "ConnectionFailed" and isnotempty(RemoteIP)
+| summarize Targets = dcount(RemoteIP), Ports = dcount(RemotePort), Events = count(), PortList = make_set(tostring(RemotePort), 10), RemoteIPs = make_set(RemoteIP, 10), Processes = make_set(InitiatingProcessFileName, 6), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by DeviceName, LocalIP, Window = bin(Timestamp, 10m)
+| where Targets >= 5 or Ports >= 5
+| extend Signal = "Denied or failed outbound connection burst";
+union EastWest, DeniedBurst
+| summarize Windows = count(), arg_max(Targets, Ports, Events, PortList, RemoteIPs, Processes), FirstSeen = min(FirstSeen), LastSeen = max(LastSeen) by DeviceName, LocalIP, Signal
+| extend Severity = case(Signal startswith "East-west" and (Targets >= 5 or Ports >= 4), "High", "Medium")
+| extend Timestamp = FirstSeen
+| extend TimestampUtc = strcat(format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), "Z")
+| extend LastSeenUtc = strcat(format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), "Z")
+| project Severity, TimestampUtc, LastSeenUtc, Timestamp, DeviceName, LocalIP, Signal, Windows, DistinctTargets = Targets, DistinctPorts = Ports, Events, PortsSeen = strcat_array(PortList, ", "), SampleDestinations = strcat_array(RemoteIPs, ", "), Processes = strcat_array(Processes, ", ")
+| sort by Timestamp desc
+| take 100

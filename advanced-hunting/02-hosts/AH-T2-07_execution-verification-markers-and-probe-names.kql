@@ -1,0 +1,24 @@
+// HUNT: AH-T2-07 Execution verification markers and probe names
+// MITRE ATT&CK: T1059, T1036
+// PURPOSE: Finds processes whose command line or path carries an execution verification marker, a published shell key, or a probe name.
+// TYPE: Fingerprint
+// TABLES: DeviceProcessEvents
+let Lookback = 7d;
+let ProbeNameMarkers = dynamic(["artex-probe", "ArtexProbe", "artx", "zzz-nonexistent", "zzz_nonexistent", "Notexist-xyz", "redteam", "zz-notexist", "artx-nonexistent", "qa_probe", "qa.audit29a", "zznotexist", "artx2909-zzq7", "hexstrikeXSSTest123", "rEdAm0n1337XsS", "rdmncb=cb", "xalgorix-nonexistent-", "xalgorix-missing-", "XALG0R1XTEST", "evil.pentestswarm.invalid", "191*193", "191%2A193", "hermes-results", "art18-"]);
+let WebWorkerProcesses = dynamic(["w3wp.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "lighttpd", "php-fpm", "php-cgi.exe", "php.exe", "php", "tomcat.exe", "tomcat9.exe", "tomcat10.exe", "java.exe", "java", "node.exe", "node", "dotnet.exe", "dotnet", "gunicorn", "uwsgi", "coldfusion.exe", "jrun.exe", "beasvc.exe", "sqlservr.exe", "sqlservr", "mysqld.exe", "mysqld", "mariadbd", "postgres"]);
+let ShellKeyMarkers = dynamic(["x9f3c2b7e", "X-ARTX-KEY", "ARTX-AGENT"]);
+let ExecutionMarkers = dynamic(["MARKER123", "ARTX123", "ARTEX_WRITE_PROBE", "ARTX_PERSIST_OK", "artex_control_marker_zz9q", "ARTEX-PROBE-0001", "x9f3c2b7e", "OSPROBE_"]);
+let ProbeNamePrefix = "artx";
+DeviceProcessEvents
+| where Timestamp > ago(Lookback)
+| extend DeviceName, Host = tostring(DeviceName), Account = iff(isempty(AccountDomain), tostring(AccountName), strcat(tostring(AccountDomain), @"\", tostring(AccountName))), Parent = tolower(InitiatingProcessFileName), Image = tolower(FileName), ImagePath = tostring(FolderPath), Cmd = tostring(ProcessCommandLine)
+| where Cmd has_any (ShellKeyMarkers) or ImagePath has_any (ShellKeyMarkers) or Cmd has_any (ExecutionMarkers) or ImagePath has_any (ExecutionMarkers) or Cmd has_any (ProbeNameMarkers) or ImagePath has_any (ProbeNameMarkers) or Cmd hasprefix ProbeNamePrefix or ImagePath hasprefix ProbeNamePrefix
+| extend Cmd, Match = case(Cmd has_any (ShellKeyMarkers) or ImagePath has_any (ShellKeyMarkers), "Published shell key", Cmd has_any (ExecutionMarkers) or ImagePath has_any (ExecutionMarkers), "Execution verification marker", "Probe or throwaway name")
+| summarize count(), Executions = count(), UnderWeb = countif(Parent in~ (WebWorkerProcesses)), Cmds = make_set(substring(Cmd, 0, 300), 8), Parents = make_set(Parent, 5), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by Host, Account, Image, Match
+| extend Match, Severity = case(Match startswith "Published", "High", UnderWeb > 0, "High", Match startswith "Execution", "Medium", "Low")
+| project Severity, Host, Match, Account, Process = Image, Executions, ["Runs Under A Web Worker"] = UnderWeb, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["Parent Processes"] = strcat_array(Parents, ", "), ["First 8 Commands, 300 chars each"] = strcat_array(Cmds, " | ")
+| extend Severity, SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4)
+| sort by SeverityRank asc, ["Runs Under A Web Worker"] desc, Executions desc
+| project-away SeverityRank
+| project-reorder Severity
+| take 100
