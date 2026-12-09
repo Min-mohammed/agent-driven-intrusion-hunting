@@ -1,0 +1,117 @@
+// DETECTION: CD-03 AI agent CLI spawning offensive security tools
+// MITRE ATT&CK: T1059, T1046, T1588.002
+// PURPOSE: An AI agent CLI, its parent, or its shell launcher started a named offensive security tool.
+// FREQUENCY: Hourly
+// SEVERITY: High
+// IMPACTED ASSETS: Device
+// TABLES: DeviceProcessEvents
+let AgentCliBinaries = dynamic([
+    "claude",
+    "codex",
+    "qwen",
+    "kimi",
+    "opencode",
+    "hermes",
+    "pentestswarm",
+    "aider"
+]);
+let OffensiveToolNames = dynamic([
+    "nmap",
+    "naabu",
+    "masscan",
+    "nuclei",
+    "katana",
+    "dalfox",
+    "ffuf",
+    "gobuster",
+    "feroxbuster",
+    "dirsearch",
+    "nikto",
+    "sqlmap",
+    "wpscan",
+    "hydra",
+    "medusa",
+    "kerbrute",
+    "netexec",
+    "nxc",
+    "crackmapexec",
+    "bloodyad",
+    "coercer",
+    "enum4linux-ng",
+    "enum4linux",
+    "chisel",
+    "pwncat",
+    "pwncat-cs",
+    "evil-winrm",
+    "responder",
+    "cloudfox",
+    "msfconsole",
+    "searchsploit",
+    "hashcat",
+    "john",
+    "subfinder",
+    "amass",
+    "mimikatz"
+]);
+let OffensiveToolCommandMarkers = dynamic([
+    "nmap",
+    "naabu",
+    "masscan",
+    "nuclei",
+    "katana",
+    "dalfox",
+    "ffuf",
+    "gobuster",
+    "feroxbuster",
+    "dirsearch",
+    "nikto",
+    "sqlmap",
+    "wpscan",
+    "hydra",
+    "medusa",
+    "kerbrute",
+    "netexec",
+    "crackmapexec",
+    "bloodyad",
+    "coercer",
+    "enum4linux-ng",
+    "enum4linux",
+    "chisel",
+    "pwncat",
+    "pwncat-cs",
+    "evil-winrm",
+    "responder",
+    "cloudfox",
+    "msfconsole",
+    "searchsploit",
+    "hashcat",
+    "subfinder",
+    "amass",
+    "mimikatz",
+    "impacket-",
+    "ysoserial",
+    "jwt_tool",
+    "PayloadsAllTheThings",
+    "linpeas",
+    "ligolo",
+    "bloodhound"
+]);
+let AgentLauncherMarkers = dynamic([
+    "shell-snapshots",
+    "CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT",
+    "@anthropic-ai/claude-code",
+    "@openai/codex",
+    "@qwen-code/",
+    "opencode-ai",
+    "kimi-cli",
+    "kimi_cli",
+    "/home/kali/pocs/"
+]);
+DeviceProcessEvents
+| where ActionType == "ProcessCreated"
+| where replace_string(tolower(FileName), ".exe", "") in~ (OffensiveToolNames) or ProcessCommandLine has_any (OffensiveToolCommandMarkers)
+| where replace_string(tolower(InitiatingProcessFileName), ".exe", "") in~ (AgentCliBinaries)
+    or replace_string(tolower(InitiatingProcessParentFileName), ".exe", "") in~ (AgentCliBinaries)
+    or InitiatingProcessCommandLine has_any (AgentLauncherMarkers)
+    or InitiatingProcessParentFileName has_any (AgentLauncherMarkers)
+| project Timestamp, ReportId, DeviceId, DeviceName, AccountName, AccountDomain, FileName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessParentFileName, InitiatingProcessCommandLine, SHA256
