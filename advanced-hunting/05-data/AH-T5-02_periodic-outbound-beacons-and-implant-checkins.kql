@@ -1,0 +1,51 @@
+// HUNT: AH-T5-02 Periodic outbound beacons and implant check-ins
+// MITRE ATT&CK: T1071.001, T1029, T1059
+// PURPOSE: Implant check-in paths, shell loops that carry an implant token, and non-browser processes that open public TCP connections every 4 to 7 seconds with near-zero jitter.
+// TYPE: Fingerprint
+// TABLES: DeviceNetworkEvents, DeviceProcessEvents
+// Proxy user-agent logs are not in Defender XDR. The truncated WebKit string is matched on the process command line when it is present.
+// Set ContainmentTime to the UTC containment instant. datetime(null) leaves AfterContainment as not set.
+let Lookback = 7d;
+let ContainmentTime = datetime(null);
+let NoiseProcs = dynamic(["svchost.exe", "msmpeng.exe", "mssense.exe", "sensendr.exe", "chrome.exe", "msedge.exe", "firefox.exe", "teams.exe", "onedrive.exe"]);
+let Conn = materialize(
+    DeviceNetworkEvents
+    | where Timestamp > ago(Lookback)
+    | where ActionType == "ConnectionSuccess" and RemoteIPType == "Public"
+    | where not(InitiatingProcessFileName in~ (NoiseProcs))
+    | project Timestamp, DeviceName, RemoteIP, RemotePort, InitiatingProcessFileName, InitiatingProcessFolderPath);
+let BeaconCand =
+    Conn
+    | summarize Cnt = count() by DeviceName, InitiatingProcessFileName, RemoteIP
+    | where Cnt >= 120
+    | project DeviceName, InitiatingProcessFileName, RemoteIP;
+union
+(
+    DeviceNetworkEvents
+    | where Timestamp > ago(Lookback)
+    | where RemoteUrl has "/tasks?session_id=" or (RemoteUrl has "tasks" and RemoteUrl has "session_id") or RemoteUrl endswith "/check_in" or InitiatingProcessCommandLine has "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    | project Timestamp, DeviceName, Signal = "Implant check-in path or truncated client string", Destination = RemoteUrl, Events = 1, Detail = InitiatingProcessCommandLine
+),
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(Lookback)
+    | where ProcessCommandLine has "X-Implant-Token" or (ProcessCommandLine has "/dev/urandom" and ProcessCommandLine has "check_in")
+    | project Timestamp, DeviceName, Signal = "Implant shell beacon loop on host", Destination = FileName, Events = 1, Detail = substring(ProcessCommandLine, 0, 300)
+),
+(
+    Conn
+    | join kind=leftsemi BeaconCand on DeviceName, InitiatingProcessFileName, RemoteIP
+    | sort by DeviceName asc, InitiatingProcessFileName asc, RemoteIP asc, Timestamp asc
+    | extend Gap = todouble(datetime_diff("millisecond", Timestamp, prev(Timestamp))) / 1000.0
+    | where DeviceName == prev(DeviceName) and InitiatingProcessFileName == prev(InitiatingProcessFileName) and RemoteIP == prev(RemoteIP)
+    | summarize Events = count(), MeanGap = avg(Gap), StdGap = stdev(Gap), FirstSeen = min(Timestamp), Ports = make_set(RemotePort, 5), Path = take_any(InitiatingProcessFolderPath) by DeviceName, InitiatingProcessFileName, RemoteIP
+    | where Events >= 120 and MeanGap between (4.0 .. 7.0) and StdGap < 1.0
+    | project Timestamp = FirstSeen, DeviceName, Signal = "Periodic 5-second outbound connections without jitter", Destination = RemoteIP, Events, Detail = strcat(InitiatingProcessFileName, " (", Path, ") ports ", tostring(Ports), " mean ", round(MeanGap, 2), "s sd ", round(StdGap, 2), "s")
+)
+| summarize Events = sum(Events), Details = make_set(Detail, 5), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by DeviceName, Signal, Destination
+| extend Timestamp = FirstSeen, Severity = case(Signal startswith "Implant", "High", Signal startswith "Periodic", "Medium", "Low"), TimestampUtc = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), LastSeenUtc = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), AfterContainment = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No")
+| project Severity, Timestamp, TimestampUtc, LastSeenUtc, AfterContainment, DeviceName, Signal, Destination, Events, Details
+| extend SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, 3)
+| sort by SeverityRank asc, Events desc
+| project-away SeverityRank
+| take 100

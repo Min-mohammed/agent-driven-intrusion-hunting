@@ -1,0 +1,170 @@
+// HUNT: AH-T0-01 Telemetry readiness and table coverage
+// MITRE ATT&CK: TA0005
+// PURPOSE: Counts rows, active days, and first and last events for every live Defender XDR advanced hunting table over 30 days, and labels each table covered, partial, missing, or snapshot-only.
+// TYPE: Coverage
+// TABLES: DeviceProcessEvents, DeviceNetworkEvents, DeviceFileEvents, DeviceEvents, AlertInfo, AlertEvidence, EntraIdSignInEvents, EntraIdSpnSignInEvents, GraphAPIAuditEvents, CloudAppEvents, IdentityLogonEvents, IdentityDirectoryEvents, DeviceInfo, DeviceLogonEvents, DeviceRegistryEvents, IdentityQueryEvents, OAuthAppInfo, AgentsInfo, IdentityInfo
+let Lookback = 30d;
+let WindowDays = 30;
+let Expected = datatable(TableName:string, Plane:string, Tier:string, Enables:string)
+[
+    "DeviceProcessEvents", "Endpoint", "Core", "Process creation with command line and parent chain on onboarded devices",
+    "DeviceNetworkEvents", "Endpoint", "High value", "Connections by process, including request-capture services and the metadata endpoint",
+    "DeviceFileEvents", "Endpoint", "High value", "File creation and modification, including scripts, dumps, and agent files",
+    "DeviceEvents", "Endpoint", "High value", "Other endpoint events, including process access and script activity",
+    "AlertInfo", "Alerts", "Core", "Alert title, severity, product, and technique",
+    "AlertEvidence", "Alerts", "High value", "Devices, accounts, and IP addresses attached to alerts",
+    "EntraIdSignInEvents", "Identity", "Core", "User sign-ins with source IP, application, and error code",
+    "EntraIdSpnSignInEvents", "Identity", "Core", "Service principal and managed identity sign-ins with source IP and error code",
+    "GraphAPIAuditEvents", "Identity", "High value", "Microsoft Graph requests with caller IP, path, and status code",
+    "CloudAppEvents", "Cloud app", "Core", "Cloud app activity with caller IP and user agent",
+    "IdentityLogonEvents", "Identity", "High value", "Defender for Identity logons",
+    "IdentityDirectoryEvents", "Identity", "High value", "Directory changes observed by Defender for Identity",
+    "DeviceInfo", "Endpoint", "Supporting", "Device inventory, onboarding status, and the internet-facing flag",
+    "DeviceLogonEvents", "Endpoint", "Supporting", "Logons on onboarded devices",
+    "DeviceRegistryEvents", "Endpoint", "Supporting", "Registry changes on onboarded devices",
+    "IdentityQueryEvents", "Identity", "Supporting", "LDAP and similar identity queries",
+    "OAuthAppInfo", "Identity", "Supporting", "OAuth application inventory, privilege, and consent",
+    "AgentsInfo", "AI services", "Optional", "Copilot and agent inventory, owners, tools, and permissions",
+    "IdentityInfo", "Identity", "Supporting", "Current account inventory. This table has no event Timestamp in the live schema, so the row is a snapshot count."
+];
+let Seen = union isfuzzy=true
+    (
+    DeviceProcessEvents
+    | where Timestamp > ago(Lookback)
+    | summarize count(), Rows = count(), ActiveDays = dcount(bin(Timestamp, 1d)), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    | extend Rows, TableName = "DeviceProcessEvents"
+    ),
+    (
+    DeviceNetworkEvents
+    | where Timestamp > ago(Lookback)
+    | summarize count(), Rows = count(), ActiveDays = dcount(bin(Timestamp, 1d)), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    | extend Rows, TableName = "DeviceNetworkEvents"
+    ),
+    (
+    DeviceFileEvents
+    | where Timestamp > ago(Lookback)
+    | summarize count(), Rows = count(), ActiveDays = dcount(bin(Timestamp, 1d)), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    | extend Rows, TableName = "DeviceFileEvents"
+    ),
+    (
+    DeviceEvents
+    | where Timestamp > ago(Lookback)
+    | summarize count(), Rows = count(), ActiveDays = dcount(bin(Timestamp, 1d)), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    | extend Rows, TableName = "DeviceEvents"
+    ),
+    (
+    AlertInfo
+    | where Timestamp > ago(Lookback)
+    | summarize count(), Rows = count(), ActiveDays = dcount(bin(Timestamp, 1d)), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    | extend Rows, TableName = "AlertInfo"
+    ),
+    (
+    AlertEvidence
+    | where Timestamp > ago(Lookback)
+    | summarize count(), Rows = count(), ActiveDays = dcount(bin(Timestamp, 1d)), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    | extend Rows, TableName = "AlertEvidence"
+    ),
+    (
+    EntraIdSignInEvents
+    | where Timestamp > ago(Lookback)
+    | summarize count(), Rows = count(), ActiveDays = dcount(bin(Timestamp, 1d)), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    | extend Rows, TableName = "EntraIdSignInEvents"
+    ),
+    (
+    EntraIdSpnSignInEvents
+    | where Timestamp > ago(Lookback)
+    | summarize count(), Rows = count(), ActiveDays = dcount(bin(Timestamp, 1d)), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    | extend Rows, TableName = "EntraIdSpnSignInEvents"
+    ),
+    (
+    GraphAPIAuditEvents
+    | where Timestamp > ago(Lookback)
+    | summarize count(), Rows = count(), ActiveDays = dcount(bin(Timestamp, 1d)), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    | extend Rows, TableName = "GraphAPIAuditEvents"
+    ),
+    (
+    CloudAppEvents
+    | where Timestamp > ago(Lookback)
+    | summarize count(), Rows = count(), ActiveDays = dcount(bin(Timestamp, 1d)), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    | extend Rows, TableName = "CloudAppEvents"
+    ),
+    (
+    IdentityLogonEvents
+    | where Timestamp > ago(Lookback)
+    | summarize count(), Rows = count(), ActiveDays = dcount(bin(Timestamp, 1d)), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    | extend Rows, TableName = "IdentityLogonEvents"
+    ),
+    (
+    IdentityDirectoryEvents
+    | where Timestamp > ago(Lookback)
+    | summarize count(), Rows = count(), ActiveDays = dcount(bin(Timestamp, 1d)), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    | extend Rows, TableName = "IdentityDirectoryEvents"
+    ),
+    (
+    DeviceInfo
+    | where Timestamp > ago(Lookback)
+    | summarize count(), Rows = count(), ActiveDays = dcount(bin(Timestamp, 1d)), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    | extend Rows, TableName = "DeviceInfo"
+    ),
+    (
+    DeviceLogonEvents
+    | where Timestamp > ago(Lookback)
+    | summarize count(), Rows = count(), ActiveDays = dcount(bin(Timestamp, 1d)), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    | extend Rows, TableName = "DeviceLogonEvents"
+    ),
+    (
+    DeviceRegistryEvents
+    | where Timestamp > ago(Lookback)
+    | summarize count(), Rows = count(), ActiveDays = dcount(bin(Timestamp, 1d)), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    | extend Rows, TableName = "DeviceRegistryEvents"
+    ),
+    (
+    IdentityQueryEvents
+    | where Timestamp > ago(Lookback)
+    | summarize count(), Rows = count(), ActiveDays = dcount(bin(Timestamp, 1d)), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    | extend Rows, TableName = "IdentityQueryEvents"
+    ),
+    (
+    OAuthAppInfo
+    | where Timestamp > ago(Lookback)
+    | summarize count(), Rows = count(), ActiveDays = dcount(bin(Timestamp, 1d)), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    | extend Rows, TableName = "OAuthAppInfo"
+    ),
+    (
+    AgentsInfo
+    | where Timestamp > ago(Lookback)
+    | summarize count(), Rows = count(), ActiveDays = dcount(bin(Timestamp, 1d)), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    | extend Rows, TableName = "AgentsInfo"
+    ),
+    (
+    IdentityInfo
+    | summarize count(), Rows = count()
+    | extend Rows, TableName = "IdentityInfo", ActiveDays = long(null), FirstSeen = datetime(null), LastSeen = datetime(null)
+    );
+Expected
+| join kind=leftouter Seen on TableName
+| extend Rows = coalesce(Rows, tolong(0))
+| extend Coverage = case(
+    TableName == "IdentityInfo" and Rows > 0, "Snapshot present: no event Timestamp in the live schema",
+    Rows == 0 or isnull(FirstSeen), "Not ingested",
+    FirstSeen > ago(Lookback) + 1d, "Partial: first event is later than the start of the lookback",
+    LastSeen < ago(2d), "Partial: no events in the last two days",
+    "Covered")
+| extend CoveragePct = iff(TableName == "IdentityInfo", long(null), tolong(round(100.0 * todouble(coalesce(ActiveDays, tolong(0))) / WindowDays, 0)))
+| extend Severity = case(
+    Tier == "Core" and Coverage == "Not ingested", "High",
+    Tier == "Core" and Coverage startswith "Partial", "Medium",
+    Tier == "High value" and Coverage == "Not ingested", "Medium",
+    "Low")
+| extend Note = case(
+    Coverage startswith "Snapshot", "Active days cannot be computed because the live schema has no event Timestamp on this table",
+    Coverage == "Not ingested", "No rows in the 30 day lookback",
+    Coverage startswith "Partial: first", "Ingestion or retention does not cover the full lookback",
+    Coverage startswith "Partial: no events", "The table went quiet before the end of the lookback",
+    "Rows are present across the lookback")
+| project Severity, Coverage, Table = TableName, Tier, Plane, Enables, ["Rows In Lookback"] = Rows, ["Active Days"] = ActiveDays, ["Coverage Pct"] = CoveragePct, ["First Seen (UTC)"] = iff(isnull(FirstSeen), "", format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss")), ["Last Seen (UTC)"] = iff(isnull(LastSeen), "", format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss")), Note
+| extend Severity, SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4)
+| sort by SeverityRank asc, Table asc
+| project-away SeverityRank
+| project-reorder Severity
+| take 100

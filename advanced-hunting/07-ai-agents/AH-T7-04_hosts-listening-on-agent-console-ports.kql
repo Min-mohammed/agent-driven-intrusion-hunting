@@ -1,0 +1,27 @@
+// HUNT: AH-T7-04 Hosts listening on agent console ports
+// MITRE ATT&CK: T1071.001, T1588.002
+// PURPOSE: Listening sockets opened on the published agent console ports, per host and process, with a flag when the command line also carries a runtime marker.
+// TYPE: Fingerprint
+// TABLES: DeviceNetworkEvents
+// Set ContainmentTime to the UTC containment instant. datetime(null) leaves AfterContainment as not set.
+let Lookback = 7d;
+let ContainmentTime = datetime(null);
+let AgentConsolePorts = dynamic(["8787", "8788", "8790", "8878", "8890", "9119", "9137", "50080"]);
+let AgentRuntimeMarkers = dynamic(["modelcontextprotocol", "mcp-server", "mcp_server", "--mcp", "claude", "codex", "gemini-cli", "aider", "ollama", "llama-server", "lmstudio", "open-interpreter", "playwright", "puppeteer", "--remote-debugging-port", "--headless", "bypassPermissions", "dangerously-skip-permissions", "tomicdd/artex", "congdonglinux/artex", "artex-local", "CLIProxyAPI", "mianhuatang11/artex", "autumn26/artex", "autumn27/artex", "andy1099zz/artex", "dgddw/artex", "ylh440104/artex", "trhhubsd/artex", "harvest_static.py", "spider_mpa.py", "runtime_harvest.js"]);
+union
+(
+    DeviceNetworkEvents
+    | where Timestamp > ago(Lookback)
+    | where ActionType == "ListeningConnectionCreated"
+    | where tostring(LocalPort) in (AgentConsolePorts)
+    | project Timestamp, DeviceName, LocalPort, InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessAccountName
+)
+| extend Port = tostring(LocalPort), Process = tolower(InitiatingProcessFileName), Cmd = substring(InitiatingProcessCommandLine, 0, 300)
+| summarize Events = count(), Cmds = make_set(Cmd, 5), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by DeviceName, Port, Process, InitiatingProcessAccountName
+| extend CmdText = strcat_array(Cmds, " | "), RuntimeMarker = iff(strcat_array(Cmds, " | ") has_any (AgentRuntimeMarkers), "Yes", "No")
+| extend Timestamp = FirstSeen, Severity = iff(RuntimeMarker == "Yes", "High", "Low"), TimestampUtc = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), LastSeenUtc = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), AfterContainment = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No")
+| project Severity, Timestamp, TimestampUtc, LastSeenUtc, AfterContainment, DeviceName, Port, Process, InitiatingProcessAccountName, RuntimeMarker, Events, CmdText
+| extend SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, 3)
+| sort by SeverityRank asc, Events desc
+| project-away SeverityRank
+| take 200

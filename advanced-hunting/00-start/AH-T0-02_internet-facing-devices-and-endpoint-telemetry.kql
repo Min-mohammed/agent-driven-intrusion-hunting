@@ -1,0 +1,29 @@
+// HUNT: AH-T0-02 Internet-facing devices and endpoint telemetry
+// MITRE ATT&CK: TA0005, T1190
+// PURPOSE: Lists devices Defender marked internet-facing in the lookback and whether those devices produced process events and network events.
+// TYPE: Coverage
+// TABLES: DeviceInfo, DeviceProcessEvents, DeviceNetworkEvents
+let Lookback = 7d;
+let Proc = DeviceProcessEvents
+| where Timestamp > ago(Lookback)
+| where isnotempty(DeviceId)
+| summarize count(), ProcEvents = count() by DeviceId;
+let Net = DeviceNetworkEvents
+| where Timestamp > ago(Lookback)
+| where isnotempty(DeviceId)
+| summarize count(), NetEvents = count() by DeviceId;
+DeviceInfo
+| where Timestamp > ago(Lookback)
+| where IsInternetFacing == true and isnotempty(DeviceId)
+| summarize count(), FacingRecords = count(), FacingReason = take_any(tostring(parse_json(AdditionalFields).InternetFacingReason)), arg_max(Timestamp, DeviceName, OSPlatform, DeviceType, PublicIP, OnboardingStatus) by DeviceId
+| join kind=leftouter Proc on DeviceId
+| join kind=leftouter Net on DeviceId
+| extend ProcEvents = coalesce(ProcEvents, tolong(0)), NetEvents = coalesce(NetEvents, tolong(0))
+| extend ProcessTelemetry = iff(ProcEvents > 0, "Present", "Missing: no process events in lookback"), NetworkTelemetry = iff(NetEvents > 0, "Present", "Missing: no network events in lookback")
+| extend Severity = case(ProcEvents == 0 and NetEvents == 0, "High", ProcEvents == 0 or NetEvents == 0, "Medium", "Low")
+| project Severity, Device = DeviceName, DeviceId, ["OS Platform"] = OSPlatform, ["Device Type"] = DeviceType, ["Public IP"] = PublicIP, ["Onboarding Status"] = OnboardingStatus, ["Internet-Facing Reason"] = FacingReason, ["Process Events"] = ProcEvents, ["Network Events"] = NetEvents, ["Process Telemetry"] = ProcessTelemetry, ["Network Telemetry"] = NetworkTelemetry, ["Last Device Record (UTC)"] = format_datetime(Timestamp, "yyyy-MM-dd HH:mm:ss")
+| extend Severity, SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4)
+| sort by SeverityRank asc, ["Process Events"] asc, ["Network Events"] asc
+| project-away SeverityRank
+| project-reorder Severity
+| take 100

@@ -1,0 +1,12 @@
+// DETECTION: CD-09 Graph API token used from multiple IPs
+// MITRE ATT&CK: T1528, T1550.001
+// PURPOSE: One Microsoft Graph access token was accepted from more than one IP address, excluding a single IPv4 and IPv6 pair.
+// FREQUENCY: Hourly
+// SEVERITY: High
+// IMPACTED ASSETS: User (map AccountObjectId; map ApplicationId as OAuth Application in Related Evidence)
+// TABLES: GraphAPIAuditEvents
+GraphAPIAuditEvents
+| where isnotempty(UniqueTokenIdentifier) and isnotempty(IpAddress) and ResponseStatusCode startswith "2"
+| summarize (Timestamp, ReportId) = arg_max(Timestamp, ReportId), IpCount = dcount(IpAddress), V4Count = dcountif(IpAddress, IpAddress has "." and not(IpAddress has ":")), V6Count = dcountif(IpAddress, IpAddress has ":"), AccountObjectId = take_any(AccountObjectId), ServicePrincipalId = take_any(ServicePrincipalId), ApplicationId = take_any(ApplicationId), IpAddresses = make_set(IpAddress, 10) by UniqueTokenIdentifier
+| where IpCount > 1 and not(IpCount == 2 and V4Count == 1 and V6Count == 1)
+| project Timestamp, ReportId, UniqueTokenIdentifier, AccountObjectId, ServicePrincipalId, ApplicationId, IpCount, IpAddresses

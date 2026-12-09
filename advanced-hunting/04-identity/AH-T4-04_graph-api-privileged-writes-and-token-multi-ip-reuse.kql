@@ -1,0 +1,41 @@
+// HUNT: AH-T4-04 Microsoft Graph privileged writes and single access token used from multiple IPs
+// MITRE ATT&CK: T1098.001, T1098.003, T1136.003, T1528, T1550.001
+// PURPOSE: Write calls to Microsoft Graph endpoints that modify credentials, roles, owners, grants, or federated identities, plus access tokens presented from multiple distinct source IP addresses.
+// TYPE: Fingerprint
+// TABLES: GraphAPIAuditEvents
+let Lookback = 7d;
+let WriteMethods = dynamic(["POST", "PATCH", "PUT", "DELETE"]);
+let PrivilegedWriteMarkers = dynamic([
+    "addPassword", "addKey", "removePassword", "removeKey",
+    "federatedIdentityCredentials", "roleAssignments", "appRoleAssignments",
+    "oauth2PermissionGrants", "/owners/", "/directoryRoles/", "/invitations"
+]);
+let PrivWrites = GraphAPIAuditEvents
+| where Timestamp > ago(Lookback)
+| where RequestMethod in~ (WriteMethods)
+| where RequestUri has_any (PrivilegedWriteMarkers)
+| extend StatusNum = toint(ResponseStatusCode)
+| extend IsSuccess = StatusNum >= 200 and StatusNum < 300
+| extend IsDenied = StatusNum in (401, 403)
+| extend Actor = coalesce(ServicePrincipalId, AccountObjectId, ApplicationId)
+| summarize Calls = count(), Succeeded = countif(IsSuccess), Denied = countif(IsDenied), DistinctIPs = dcount(IpAddress), IPs = make_set(IpAddress, 10), Methods = make_set(RequestMethod, 5), Paths = make_set(substring(RequestUri, 0, 180), 10), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by Actor, ApplicationId
+| extend FailThenSuccess = iff(Denied > 0 and Succeeded > 0, "Yes", "No")
+| extend Signal = "Privileged Microsoft Graph write"
+| extend Severity = case(FailThenSuccess == "Yes" or (Succeeded > 0 and tostring(Paths) has_any ("addPassword", "addKey", "federatedIdentityCredentials", "roleAssignments")), "Critical", Succeeded > 0, "High", "Medium")
+| project Severity, Signal, Actor, ApplicationId, TokenId = "", Calls, Succeeded, Denied, FailThenSuccess, DistinctIPs, IPs, Methods, Paths, FirstSeen, LastSeen;
+let MultiIpTokens = GraphAPIAuditEvents
+| where Timestamp > ago(Lookback)
+| where isnotempty(UniqueTokenIdentifier) and isnotempty(IpAddress)
+| extend StatusNum = toint(ResponseStatusCode)
+| extend IsSuccess = StatusNum >= 200 and StatusNum < 300
+| extend IsWriteSuccess = RequestMethod in~ (WriteMethods) and IsSuccess
+| extend Actor = coalesce(ServicePrincipalId, AccountObjectId, ApplicationId)
+| summarize Calls = count(), Succeeded = countif(IsSuccess), WriteSucceeded = countif(IsWriteSuccess), DistinctIPs = dcount(IpAddress), IPs = make_set(IpAddress, 10), Methods = make_set(RequestMethod, 5), Paths = make_set(substring(RequestUri, 0, 180), 10), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by UniqueTokenIdentifier, Actor, ApplicationId
+| where DistinctIPs >= 2
+| extend Signal = "Single Graph access token used from multiple IPs"
+| extend Severity = case(WriteSucceeded > 0, "Critical", DistinctIPs >= 3, "High", "Medium")
+| project Severity, Signal, Actor, ApplicationId, TokenId = UniqueTokenIdentifier, Calls, Succeeded, Denied = 0, FailThenSuccess = "N/A", DistinctIPs, IPs, Methods, Paths, FirstSeen, LastSeen;
+union PrivWrites, MultiIpTokens
+| project Severity, Signal, Actor, ApplicationId, TokenId, Calls, Succeeded, Denied, FailThenSuccess, DistinctIPs, FirstSeenUtc = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), LastSeenUtc = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), IPs = strcat_array(IPs, ", "), Methods = strcat_array(Methods, ", "), SamplePaths = strcat_array(Paths, " || ")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, 2) asc, Succeeded desc
+| take 100

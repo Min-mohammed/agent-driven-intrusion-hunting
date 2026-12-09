@@ -1,0 +1,204 @@
+// HUNT: AH-OV-02 Source IP triage score across Defender planes
+// MITRE ATT&CK: T1190, T1078.004, T1552, T1580, T1087.004, T1530
+// PURPOSE: Scores each public IP seen in user sign-in, service principal sign-in, Microsoft Graph, cloud app, endpoint network, and alert evidence, using reported infrastructure addresses plus burst, multi-plane, and service principal signals.
+// TYPE: Fingerprint
+// TABLES: EntraIdSignInEvents, EntraIdSpnSignInEvents, GraphAPIAuditEvents, CloudAppEvents, DeviceNetworkEvents, AlertEvidence, AlertInfo
+let Lookback = 7d;
+let SprayMinFailures = 50;
+let SprayMinUsers = 10;
+let SpraySpMinApps = 3;
+let SprayBurstMinUsers = 20;
+let BurstMinFailures = 20;
+let GraphBurstMinPaths = 15;
+let DeniedRatioPct = 20;
+let GraphMinRequests = 20;
+let ReportedInfraIPs = dynamic(["144.172.64.60", "144.172.64.99", "144.172.64.128", "199.19.77.84", "65.87.223.26", "157.22.126.128", "199.19.95.66", "199.19.95.67", "199.19.95.68", "91.92.240.238", "85.11.168.45", "178.16.54.129", "31.77.229.35", "85.11.167.52", "38.244.50.120", "101.53.80.20", "205.214.59.31", "124.155.252.63", "154.201.79.246", "23.248.249.90", "103.248.148.84", "203.160.133.172", "209.209.85.38", "23.158.220.98", "161.8.161.140", "23.248.226.250", "23.248.226.251", "23.248.226.252", "23.248.226.253", "23.248.226.254", "104.194.150.21", "167.88.172.97", "207.5.195.93", "176.65.144.71", "31.56.206.187", "31.59.92.155", "46.8.227.73", "64.44.24.195", "94.183.184.254", "94.183.184.98", "95.182.99.112", "177.104.169.18", "103.229.52.185", "172.86.84.225", "102.216.154.102", "102.220.160.54", "102.220.160.56", "102.220.160.65", "103.27.108.213", "103.54.154.32", "103.54.154.40", "103.72.98.156", "103.97.0.57", "104.192.80.202", "104.234.26.163", "109.123.250.22", "118.107.222.232", "132.243.238.34", "141.147.178.203", "15.235.160.67", "154.12.61.65", "154.26.214.22", "154.26.214.75", "154.36.136.197", "154.36.136.23", "154.64.252.77", "155.254.22.215", "156.240.236.18", "158.220.83.23", "162.217.248.165", "168.138.192.210", "169.128.55.214", "172.245.224.188", "172.245.89.137", "177.74.185.216", "185.186.245.144", "185.19.40.39", "185.38.142.63", "187.15.88.186", "187.15.89.186", "187.15.90.217", "190.211.124.187", "192.121.47.20", "192.241.102.190", "199.247.25.25", "199.247.27.2", "2.56.127.146", "202.181.27.115", "202.61.160.141", "202.61.160.143", "202.61.160.146", "203.160.86.12", "204.194.50.136", "204.194.54.78", "207.180.249.248", "209.126.4.170", "209.38.44.23", "212.11.64.250", "213.136.79.115", "213.136.83.197", "213.21.239.62", "217.76.54.42", "31.56.209.81", "36.50.135.20", "43.240.29.11", "43.246.208.207", "45.142.193.132", "45.145.228.25", "45.153.126.223", "45.79.183.61", "47.79.4.33", "50.236.159.26", "64.90.7.157", "77.42.39.177", "8.208.101.210", "8.217.226.218", "82.158.88.233", "83.229.121.12", "85.189.58.207", "88.229.22.232", "89.117.145.158", "89.46.234.50", "91.99.195.164", "95.133.168.226", "95.40.73.129", "118.100.234.120", "74.211.97.67"]);
+let ToolUserAgentMarkers = dynamic(["ARTeX", "artexbot", "CyberStrikeAI", "HexStrike", "HexStrike-HTTP-Framework", "HexStrike-BrowserAgent", "Compatible Exploit", "ArtExVerify", "RedAmon", "xalgorix", "pentestswarm-", "agent-zero/", "antifox-enrich", "antifox-selfupdate", "artex-update-check", "artex-readonly", "artex-pentest", "artex-audit", "agentic-bug-hunter/", "pensar-apex", "PensarBot/", "ARIA-X/", "AutoPT/", "blitzstrike/", "BlitzStrike/", "Clearwing/", "clearwing-asm/", "Cybermes/", "decepticon-telemetry/", "decepticon-roe/", "decepticon-http-sandbox/", "Guardian-CLI/", "HackerX WebRequestFramework", "LAzyOwnRedTeam", "LazyOwn/", "Mitsu/", "nebula-chat", "Nebula-Terminal/", "NeuroSploit/", "NeuroSploit-WebShell/", "neurosploit-logship/", "numasec-appsec-probe/", "numasec-knowledge-broker/", "NyxStrike/", "Security-HTTP-Framework/", "Security-BrowserAgent/", "LuaN1aoAgent/"]);
+let SecondSignalUserAgents = dynamic(["artex-enrich", "artex-", "Spa-api-recon", "scopeweaver"]);
+let ProbeNameMarkers = dynamic(["artex-probe", "ArtexProbe", "artx", "zzz-nonexistent", "zzz_nonexistent", "Notexist-xyz", "redteam", "zz-notexist", "artx-nonexistent", "qa_probe", "qa.audit29a", "zznotexist", "artx2909-zzq7", "hexstrikeXSSTest123", "rEdAm0n1337XsS", "rdmncb=cb", "xalgorix-nonexistent-", "xalgorix-missing-", "XALG0R1XTEST", "evil.pentestswarm.invalid", "191*193", "191%2A193", "hermes-results", "art18-"]);
+let ConfigFileNames = dynamic(["appsettings", "web.config", "env.json", "config.json", "swagger.json", "/api/tokens", ".env", "env.js", ".js.map", "/actuator/env", "/actuator/heapdump", ".git/config", "credentials.json", "secrets.json"]);
+let RequestCaptureDomains = dynamic(["webhook.site", "requestbin", "pipedream.net", "beeceptor.com", "interact.sh", "oast.", "oastify.com", "burpcollaborator", "ngrok", "trycloudflare.com", "temp.sh", "transfer.sh", "requestcatcher.com", "dnslog.cn", "ceye.io", "requestrepo.com", "serveo.net", "devtunnels.ms", "artex.lol", "artex.tokena2b.top", "artex.ok7777.eu.cc", "artex.noog2infra.site"]);
+let WatchAlertNames = dynamic(["Application self-assigning the Global Administrator role", "Unusual Microsoft Graph activity by a compromised application", "Suspicious app role assignment to a service principal", "Suspicious shell execution from PHP application", "Suspicious process executed by network service", "Suspicious piped command launched", "Suspicious process launched from a world-writable directory", "Possible Web Server compromise activity", "Suspicious cron job creation", "Suspicious port scan activity", "Suspicious access of sensitive files", "Enumeration of files with sensitive data", "Obfuscation or deobfuscation activity", "Suspicious decoding of encoded content into script", "Executable permission added to file or directory", "Possible reverse shell", "Suspicious curl behavior", "Suspicious connection to remote service", "Azure Resource Manager operation from suspicious IP address", "Verified threat actor IP"]);
+let AlertClusterMinAlerts = 3;
+let Signals = union isfuzzy=true
+    (
+    EntraIdSignInEvents
+    | where Timestamp > ago(Lookback)
+    | where isnotempty(IPAddress) and (ipv4_is_private(IPAddress) != true and IPAddress != "::1" and not(IPAddress startswith "fe80:") and not(IPAddress startswith "fc") and not(IPAddress startswith "fd"))
+    | where ErrorCode in (50126, 50053, 50034, 50055, 50056, 50057)
+    | summarize count(), Fails = count(), Users = dcount(AccountUpn), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IPAddress
+    | where Fails >= SprayMinFailures and Users >= SprayMinUsers
+    | project IPAddress, Entity = IPAddress, Plane = "User sign-in", Signal = strcat(tostring(Fails), " failed sign-ins against ", tostring(Users), " accounts"), Points = tolong(20), FirstSeen, LastSeen
+    ),
+    (
+    EntraIdSignInEvents
+    | where Timestamp > ago(Lookback)
+    | where isnotempty(IPAddress) and (ipv4_is_private(IPAddress) != true and IPAddress != "::1" and not(IPAddress startswith "fe80:") and not(IPAddress startswith "fc") and not(IPAddress startswith "fd"))
+    | where ErrorCode in (50126, 50053, 50034, 50055, 50056, 50057)
+    | summarize count(), Fails = count(), Users = dcount(AccountUpn) by IPAddress, Minute = bin(Timestamp, 1m)
+    | summarize count(), PeakFails = max(Fails), PeakUsers = max(Users), FirstSeen = min(Minute), LastSeen = max(Minute) by IPAddress
+    | where PeakFails >= BurstMinFailures and PeakUsers >= SprayBurstMinUsers
+    | project IPAddress, Entity = IPAddress, Plane = "User sign-in", Signal = strcat(tostring(PeakFails), " failed sign-ins against ", tostring(PeakUsers), " accounts in one minute"), Points = tolong(15), FirstSeen, LastSeen
+    ),
+    (
+    EntraIdSignInEvents
+    | where Timestamp > ago(Lookback)
+    | where isnotempty(IPAddress) and (ipv4_is_private(IPAddress) != true and IPAddress != "::1" and not(IPAddress startswith "fe80:") and not(IPAddress startswith "fc") and not(IPAddress startswith "fd"))
+    | where UserAgent has_any (ToolUserAgentMarkers)
+    | summarize count(), Hits = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IPAddress
+    | project IPAddress, Entity = IPAddress, Plane = "User sign-in", Signal = strcat(tostring(Hits), " sign-ins with a reported tool user agent"), Points = tolong(15), FirstSeen, LastSeen
+    ),
+    (
+    EntraIdSignInEvents
+    | where Timestamp > ago(Lookback)
+    | where IPAddress in (ReportedInfraIPs)
+    | summarize count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IPAddress
+    | project IPAddress, Entity = IPAddress, Plane = "User sign-in", Signal = "seen", Points = tolong(0), FirstSeen, LastSeen
+    ),
+    (
+    EntraIdSpnSignInEvents
+    | where Timestamp > ago(Lookback)
+    | where isnotempty(IPAddress) and (ipv4_is_private(IPAddress) != true and IPAddress != "::1" and not(IPAddress startswith "fe80:") and not(IPAddress startswith "fc") and not(IPAddress startswith "fd"))
+    | summarize count(), FailApps = dcountif(ApplicationId, ErrorCode in (7000215, 7000222, 700027, 700016, 7000112, 7000218)), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IPAddress
+    | where FailApps >= SpraySpMinApps
+    | project IPAddress, Entity = IPAddress, Plane = "Workload sign-in", Signal = strcat("credential failures against ", tostring(FailApps), " applications"), Points = tolong(20), FirstSeen, LastSeen
+    ),
+    (
+    EntraIdSpnSignInEvents
+    | where Timestamp > ago(Lookback)
+    | where isnotempty(IPAddress) and (ipv4_is_private(IPAddress) != true and IPAddress != "::1" and not(IPAddress startswith "fe80:") and not(IPAddress startswith "fc") and not(IPAddress startswith "fd"))
+    | summarize count(), FailApps = dcountif(ApplicationId, ErrorCode in (7000215, 7000222, 700027, 700016, 7000112, 7000218)), OkApps = dcountif(ApplicationId, ErrorCode == 0), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IPAddress
+    | where FailApps > 0 and OkApps > 0
+    | project IPAddress, Entity = IPAddress, Plane = "Workload sign-in", Signal = "credential failures and a successful application sign-in from the same address", Points = iff(FailApps >= SpraySpMinApps, tolong(20), tolong(10)), FirstSeen, LastSeen
+    ),
+    (
+    EntraIdSpnSignInEvents
+    | where Timestamp > ago(Lookback)
+    | where isnotempty(IPAddress) and (ipv4_is_private(IPAddress) != true and IPAddress != "::1" and not(IPAddress startswith "fe80:") and not(IPAddress startswith "fc") and not(IPAddress startswith "fd"))
+    | where ErrorCode in (7000215, 7000222, 700027, 700016, 7000112, 7000218)
+    | summarize count(), FailApps = dcount(ApplicationId) by IPAddress, Minute = bin(Timestamp, 1m)
+    | summarize count(), PeakApps = max(FailApps), FirstSeen = min(Minute), LastSeen = max(Minute) by IPAddress
+    | where PeakApps >= SpraySpMinApps
+    | project IPAddress, Entity = IPAddress, Plane = "Workload sign-in", Signal = strcat("service principal credential failures against ", tostring(PeakApps), " applications in one minute"), Points = tolong(15), FirstSeen, LastSeen
+    ),
+    (
+    EntraIdSpnSignInEvents
+    | where Timestamp > ago(Lookback)
+    | where isnotempty(IPAddress) and (ipv4_is_private(IPAddress) != true and IPAddress != "::1" and not(IPAddress startswith "fe80:") and not(IPAddress startswith "fc") and not(IPAddress startswith "fd"))
+    | where UserAgent has_any (ToolUserAgentMarkers)
+    | summarize count(), Hits = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IPAddress
+    | project IPAddress, Entity = IPAddress, Plane = "Workload sign-in", Signal = strcat(tostring(Hits), " service principal sign-ins with a reported tool user agent"), Points = tolong(15), FirstSeen, LastSeen
+    ),
+    (
+    EntraIdSpnSignInEvents
+    | where Timestamp > ago(Lookback)
+    | where IPAddress in (ReportedInfraIPs)
+    | summarize count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IPAddress
+    | project IPAddress, Entity = IPAddress, Plane = "Workload sign-in", Signal = "seen", Points = tolong(0), FirstSeen, LastSeen
+    ),
+    (
+    GraphAPIAuditEvents
+    | where Timestamp > ago(Lookback)
+    | where isnotempty(IpAddress) and (ipv4_is_private(IpAddress) != true and IpAddress != "::1" and not(IpAddress startswith "fe80:") and not(IpAddress startswith "fc") and not(IpAddress startswith "fd"))
+    | summarize count(), Paths = dcount(tostring(split(RequestUri, "?")[0])) by IpAddress, Minute = bin(Timestamp, 1m)
+    | summarize count(), PeakPaths = max(Paths), FirstSeen = min(Minute), LastSeen = max(Minute) by IpAddress
+    | where PeakPaths >= GraphBurstMinPaths
+    | project IpAddress, Entity = IpAddress, Plane = "Microsoft Graph", Signal = strcat(tostring(PeakPaths), " distinct Graph paths in one minute"), Points = tolong(15), FirstSeen, LastSeen
+    ),
+    (
+    GraphAPIAuditEvents
+    | where Timestamp > ago(Lookback)
+    | where isnotempty(IpAddress) and (ipv4_is_private(IpAddress) != true and IpAddress != "::1" and not(IpAddress startswith "fe80:") and not(IpAddress startswith "fc") and not(IpAddress startswith "fd"))
+    | summarize count(), Requests = count(), Denied = countif(ResponseStatusCode in ("401", "403")), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IpAddress
+    | where Requests >= GraphMinRequests and 100.0 * Denied / Requests >= DeniedRatioPct
+    | project IpAddress, Entity = IpAddress, Plane = "Microsoft Graph", Signal = strcat(tostring(Denied), " denied Graph requests of ", tostring(Requests)), Points = tolong(10), FirstSeen, LastSeen
+    ),
+    (
+    GraphAPIAuditEvents
+    | where Timestamp > ago(Lookback)
+    | where IpAddress in (ReportedInfraIPs)
+    | summarize count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IpAddress
+    | project IpAddress, Entity = IpAddress, Plane = "Microsoft Graph", Signal = "seen", Points = tolong(0), FirstSeen, LastSeen
+    ),
+    (
+    CloudAppEvents
+    | where Timestamp > ago(Lookback)
+    | where isnotempty(IPAddress) and (ipv4_is_private(IPAddress) != true and IPAddress != "::1" and not(IPAddress startswith "fe80:") and not(IPAddress startswith "fc") and not(IPAddress startswith "fd"))
+    | where UserAgent has_any (ToolUserAgentMarkers)
+    | summarize count(), Hits = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IPAddress
+    | project IPAddress, Entity = IPAddress, Plane = "Cloud app", Signal = strcat(tostring(Hits), " cloud app events with a reported tool user agent"), Points = tolong(15), FirstSeen, LastSeen
+    ),
+    (
+    CloudAppEvents
+    | where Timestamp > ago(Lookback)
+    | where isnotempty(IPAddress) and (ipv4_is_private(IPAddress) != true and IPAddress != "::1" and not(IPAddress startswith "fe80:") and not(IPAddress startswith "fc") and not(IPAddress startswith "fd"))
+    | where UserAgent has_any (SecondSignalUserAgents) and not(UserAgent has_any (ToolUserAgentMarkers))
+    | summarize count(), Hits = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IPAddress
+    | project IPAddress, Entity = IPAddress, Plane = "Cloud app", Signal = strcat(tostring(Hits), " cloud app events with a secondary agent user agent"), Points = tolong(10), FirstSeen, LastSeen
+    ),
+    (
+    CloudAppEvents
+    | where Timestamp > ago(Lookback)
+    | where isnotempty(IPAddress) and (ipv4_is_private(IPAddress) != true and IPAddress != "::1" and not(IPAddress startswith "fe80:") and not(IPAddress startswith "fc") and not(IPAddress startswith "fd"))
+    | where ObjectName has_any (ProbeNameMarkers) or ObjectName has_any (ConfigFileNames)
+    | summarize count(), Hits = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IPAddress
+    | project IPAddress, Entity = IPAddress, Plane = "Cloud app", Signal = strcat(tostring(Hits), " cloud app objects matching a probe name or config file name"), Points = tolong(15), FirstSeen, LastSeen
+    ),
+    (
+    CloudAppEvents
+    | where Timestamp > ago(Lookback)
+    | where IPAddress in (ReportedInfraIPs)
+    | summarize count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IPAddress
+    | project IPAddress, Entity = IPAddress, Plane = "Cloud app", Signal = "seen", Points = tolong(0), FirstSeen, LastSeen
+    ),
+    (
+    DeviceNetworkEvents
+    | where Timestamp > ago(Lookback)
+    | where isnotempty(RemoteIP) and RemoteIPType =~ "Public"
+    | where RemoteUrl has_any (RequestCaptureDomains)
+    | summarize count(), Hits = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by RemoteIP
+    | project RemoteIP, Entity = RemoteIP, Plane = "Endpoint network", Signal = strcat(tostring(Hits), " connections to a request-capture or ARTEX domain"), Points = tolong(20), FirstSeen, LastSeen
+    ),
+    (
+    DeviceNetworkEvents
+    | where Timestamp > ago(Lookback)
+    | where RemoteIP in (ReportedInfraIPs)
+    | summarize count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by RemoteIP
+    | project RemoteIP, Entity = RemoteIP, Plane = "Endpoint network", Signal = "seen", Points = tolong(0), FirstSeen, LastSeen
+    ),
+    (
+    AlertEvidence
+    | where Timestamp > ago(Lookback)
+    | where EntityType =~ "Ip" and isnotempty(RemoteIP) and (ipv4_is_private(RemoteIP) != true and RemoteIP != "::1" and not(RemoteIP startswith "fe80:") and not(RemoteIP startswith "fc") and not(RemoteIP startswith "fd"))
+    | join kind=inner (
+        AlertInfo
+        | where Timestamp > ago(Lookback)
+        | project AlertId, Title, AlertTime = Timestamp
+    ) on AlertId
+    | summarize count(), Alerts = dcount(AlertId), Watched = dcountif(AlertId, Title has_any (WatchAlertNames)), FirstSeen = min(AlertTime), LastSeen = max(AlertTime) by RemoteIP
+    | extend Watched, S = pack_array(bag_pack("t", strcat(tostring(Watched), " watch-list alerts name this address"), "p", iff(Watched > 0, 20, 0)), bag_pack("t", strcat(tostring(Alerts), " distinct alerts name this address"), "p", iff(Alerts >= AlertClusterMinAlerts, 15, 0)))
+    | mv-expand S
+    | where toint(S.p) > 0
+    | project RemoteIP, Entity = RemoteIP, Plane = "Alert evidence", Signal = tostring(S.t), Points = tolong(S.p), FirstSeen, LastSeen
+    ),
+    (
+    AlertEvidence
+    | where Timestamp > ago(Lookback)
+    | where EntityType =~ "Ip" and RemoteIP in (ReportedInfraIPs)
+    | summarize count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by RemoteIP
+    | project RemoteIP, Entity = RemoteIP, Plane = "Alert evidence", Signal = "seen", Points = tolong(0), FirstSeen, LastSeen
+    );
+Signals
+| where isnotempty(Entity)
+| summarize count(), Base = sum(Points), Planes = make_set(Plane, 8), Signals = make_set_if(Signal, Points > 0, 25), FirstSeen = min(FirstSeen), LastSeen = max(LastSeen) by Entity
+| extend Entity, Reported = Entity in (ReportedInfraIPs), PlaneCount = array_length(Planes)
+| extend Base, Score = Base + iff(Reported, tolong(30), tolong(0)) + case(PlaneCount >= 3, tolong(20), PlaneCount == 2, tolong(10), tolong(0))
+| where Score > 0
+| extend Reported, Signals = array_concat(iff(Reported, pack_array("address named in public reporting"), dynamic([])), iff(PlaneCount >= 2, pack_array(strcat("seen in ", PlaneCount, " planes")), dynamic([])), Signals)
+| extend Score, Severity = case(Score >= 70, "Critical", Score >= 50, "High", Score >= 30, "Medium", "Low")
+| project Severity, Score, ["Source IP"] = Entity, ["Plane Count"] = PlaneCount, Planes = strcat_array(Planes, ", "), Why = strcat_array(Signals, "; "), ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss")
+| extend Severity, SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4)
+| sort by SeverityRank asc, Score desc
+| project-away SeverityRank
+| project-reorder Severity
+| take 200

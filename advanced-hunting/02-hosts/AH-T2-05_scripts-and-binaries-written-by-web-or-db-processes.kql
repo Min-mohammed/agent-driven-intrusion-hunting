@@ -1,0 +1,30 @@
+// HUNT: AH-T2-05 Scripts and binaries written by web or database processes
+// MITRE ATT&CK: T1505.003, T1105, T1036
+// PURPOSE: Finds scripts, binaries, and served libraries written by web or database processes, plus files whose names match published tooling patterns.
+// TYPE: Fingerprint
+// TABLES: DeviceFileEvents
+let Lookback = 7d;
+let ScriptExtensions = dynamic(["aspx", "ashx", "asmx", "asp", "php", "phtml", "jsp", "jspx"]);
+let ProbeNameMarkers = dynamic(["artex-probe", "ArtexProbe", "artx", "zzz-nonexistent", "zzz_nonexistent", "Notexist-xyz", "redteam", "zz-notexist", "artx-nonexistent", "qa_probe", "qa.audit29a", "zznotexist", "artx2909-zzq7", "hexstrikeXSSTest123", "rEdAm0n1337XsS", "rdmncb=cb", "xalgorix-nonexistent-", "xalgorix-missing-", "XALG0R1XTEST", "evil.pentestswarm.invalid", "191*193", "191%2A193", "hermes-results", "art18-"]);
+let WebServerProcesses = dynamic(["w3wp.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "php-fpm", "php-fpm7.4", "php-fpm8.1", "php-fpm8.2", "php-fpm8.3", "php-cgi.exe", "php-cgi", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe", "coldfusion.exe", "jrun.exe", "beasvc.exe"]);
+let WebRootMarkers = dynamic(["wwwroot", "webapps", "/var/www", "htdocs", "/usr/share/nginx"]);
+let DatabaseServerProcesses = dynamic(["mysqld", "mysqld.exe", "mariadbd", "postgres", "sqlservr", "sqlservr.exe"]);
+let RunnableExtensions = dynamic(["ps1", "bat", "cmd", "vbs", "hta", "sh", "py", "exe", "dll", "war", "jar"]);
+DeviceFileEvents
+| where Timestamp > ago(Lookback)
+| where ActionType in ("FileCreated", "FileRenamed", "FileModified")
+| where not(FolderPath has "Temporary ASP.NET Files")
+| extend InitiatingProcessFileName, Writer = tolower(tostring(InitiatingProcessFileName)), Ext = tolower(tostring(extract(@"\.([A-Za-z0-9]+)$", 1, FileName)))
+| extend Writer, ByWeb = Writer in~ (WebServerProcesses) or Writer startswith "php", ByDb = Writer in~ (DatabaseServerProcesses)
+| extend Ext, ScriptPage = Ext in~ (ScriptExtensions), Runnable = Ext in~ (RunnableExtensions), ServedJs = FolderPath has_any (WebRootMarkers) and FileName matches regex @"^(jquery|bootstrap|require|vendor|bundle|app|main)[\w.-]*\.js$"
+| extend FileName, Match = case(FileName matches regex @"(?i)^(artx[\w.-]*|zzartx\d+\.php|i\d\d\d\d\d?\d?\d?_[\w-]+\.(ps1|bat|cmd|vbs|py|sh|exe|dll))$", "File name fits the tooling file name pattern", ByDb and (ScriptPage or Runnable), "Script or binary written by a database server process", ByWeb and (ScriptPage or Runnable), "Script or binary written by a web server process", (ByWeb or ByDb) and ServedJs, "Served JavaScript library modified by a web or database process", FolderPath has_any (WebRootMarkers) and ScriptPage, "Server-side script page written under a web root", FileName has_any (ProbeNameMarkers), "Probe or throwaway name in the file name", "")
+| where isnotempty(Match)
+| extend DeviceName, Host = tostring(DeviceName), Account = tostring(InitiatingProcessAccountName), Sha256 = tostring(SHA256)
+| summarize count(), Files = dcount(FileName), Names = make_set(FileName, 15), Folders = make_set(FolderPath, 5), Hashes = make_set(Sha256, 5), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by Host, Match, Writer, Account
+| extend Match, Severity = case(Match startswith "Script or binary written by a database", "Critical", Match startswith "Served JavaScript", "High", Match startswith "Server-side" or Match startswith "Probe", "Medium", "High")
+| project Severity, Host, Match, ["Written By Process"] = Writer, Account, ["Distinct Files"] = Files, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["First 15 File Names"] = strcat_array(Names, ", "), ["First 5 Folders"] = strcat_array(Folders, ", "), ["First 5 SHA256"] = strcat_array(Hashes, ", ")
+| extend Severity, SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4)
+| sort by SeverityRank asc, Match asc, ["Distinct Files"] desc
+| project-away SeverityRank
+| project-reorder Severity
+| take 200

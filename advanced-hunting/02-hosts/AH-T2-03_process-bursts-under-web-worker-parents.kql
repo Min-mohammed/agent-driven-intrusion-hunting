@@ -1,0 +1,23 @@
+// HUNT: AH-T2-03 Process bursts under web worker parents
+// MITRE ATT&CK: T1059, T1082, T1087
+// PURPOSE: Finds minutes in which one web worker lineage started many processes with many different command lines.
+// TYPE: Fingerprint
+// TABLES: DeviceProcessEvents
+let Lookback = 7d;
+let WebWorkerProcesses = dynamic(["w3wp.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "lighttpd", "php-fpm", "php-cgi.exe", "php.exe", "php", "tomcat.exe", "tomcat9.exe", "tomcat10.exe", "java.exe", "java", "node.exe", "node", "dotnet.exe", "dotnet", "gunicorn", "uwsgi", "coldfusion.exe", "jrun.exe", "beasvc.exe", "sqlservr.exe", "sqlservr", "mysqld.exe", "mysqld", "mariadbd", "postgres"]);
+let ProcBurstPerMinute = 15;
+let ProcBurstDistinctCmd = 8;
+DeviceProcessEvents
+| where Timestamp > ago(Lookback)
+| where InitiatingProcessFileName in~ (WebWorkerProcesses) or InitiatingProcessParentFileName in~ (WebWorkerProcesses)
+| extend DeviceName, Host = tostring(DeviceName), Account = iff(isempty(AccountDomain), tostring(AccountName), strcat(tostring(AccountDomain), @"\", tostring(AccountName))), Image = tolower(FileName), Cmd = tostring(ProcessCommandLine)
+| summarize count(), Procs = count(), DistinctCommands = dcount(Cmd), Images = make_set(Image, 15) by Host, Account, Minute = bin(Timestamp, 1m)
+| where Procs >= ProcBurstPerMinute and DistinctCommands >= ProcBurstDistinctCmd
+| summarize count(), BurstMinutes = count(), PeakPerMinute = max(Procs), PeakDistinct = max(DistinctCommands), Total = sum(Procs), Images = make_set(Images, 20), FirstSeen = min(Minute), LastSeen = max(Minute) by Host, Account
+| extend PeakDistinct, Severity = iff(PeakDistinct >= 2 * ProcBurstDistinctCmd, "High", "Medium")
+| project Severity, Host, Account, ["Burst Minutes"] = BurstMinutes, ["Peak Processes Per Minute"] = PeakPerMinute, ["Peak Distinct Commands Per Minute"] = PeakDistinct, ["Processes In Bursts"] = Total, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["Child Processes"] = strcat_array(Images, ", ")
+| extend Severity, SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4)
+| sort by SeverityRank asc, ["Processes In Bursts"] desc
+| project-away SeverityRank
+| project-reorder Severity
+| take 100

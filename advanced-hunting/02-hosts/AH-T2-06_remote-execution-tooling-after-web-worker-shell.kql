@@ -1,0 +1,37 @@
+// HUNT: AH-T2-06 Remote execution tooling after a web worker shell
+// MITRE ATT&CK: T1021.006, T1021.002, T1569.002, T1047
+// PURPOSE: Finds hosts where a web or application worker started a shell and the host later ran PsExec, winrs, PowerShell remoting, WMIC, or Evil-WinRM.
+// TYPE: Fingerprint
+// TABLES: DeviceProcessEvents
+let Lookback = 7d;
+let WebWorkerProcesses = dynamic(["w3wp.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "lighttpd", "php-fpm", "php-cgi.exe", "php.exe", "php", "tomcat.exe", "tomcat9.exe", "tomcat10.exe", "java.exe", "java", "node.exe", "node", "dotnet.exe", "dotnet", "gunicorn", "uwsgi", "coldfusion.exe", "jrun.exe", "beasvc.exe", "sqlservr.exe", "sqlservr", "mysqld.exe", "mysqld", "mariadbd", "postgres"]);
+let ShellChildProcesses = dynamic(["cmd.exe", "powershell.exe", "pwsh.exe", "pwsh", "sh", "bash", "dash", "zsh", "curl.exe", "curl", "wget", "certutil.exe", "whoami.exe", "whoami", "net.exe", "net1.exe", "sqlcmd.exe", "bitsadmin.exe", "nltest.exe", "ipconfig.exe", "systeminfo.exe", "tasklist.exe", "rundll32.exe", "python.exe", "python", "python3", "perl", "nc", "ncat", "socat", "nsenter", "useradd", "adduser", "usermod"]);
+let PivotMinutes = 15;
+let RemoteToolMarkers = dynamic(["Invoke-Command", "Enter-PSSession", "New-PSSession", "psexec", "winrs", "wmic", "evil-winrm"]);
+let P = materialize(
+    DeviceProcessEvents
+    | where Timestamp > ago(Lookback)
+    | extend DeviceName, Host = tostring(DeviceName), Account = iff(isempty(AccountDomain), tostring(AccountName), strcat(tostring(AccountDomain), @"\", tostring(AccountName))), Parent = tolower(InitiatingProcessFileName), Image = tolower(FileName), Cmd = tostring(ProcessCommandLine)
+    | where (Parent in~ (WebWorkerProcesses) and Image in~ (ShellChildProcesses)) or Image in~ ("psexec.exe", "psexec64.exe", "winrs.exe") or Cmd has_any (RemoteToolMarkers)
+    | project Timestamp, Host, Account, Parent, Image, Cmd
+);
+let Shells = P
+| where Parent in~ (WebWorkerProcesses) and Image in~ (ShellChildProcesses)
+| summarize count(), ShellTime = min(Timestamp), Worker = take_any(Parent) by HostKey = tolower(Host), bin(Timestamp, 1m)
+| project HostKey, ShellTime, Worker;
+P
+| extend Image, Tool = case(Image startswith "psexec" or Cmd has "psexec", "PsExec", Image == "winrs.exe" or Cmd has "winrs", "winrs", Cmd has "evil-winrm", "Evil-WinRM", Cmd matches regex @"(?i)wmic(\.exe)?\s.*/node:", "WMIC against a remote node", Cmd has_any ("Enter-PSSession", "New-PSSession") or (Cmd has "Invoke-Command" and Cmd has "ComputerName"), "PowerShell remoting", "")
+| where isnotempty(Tool)
+| extend Host, HostKey = tolower(Host)
+| join kind=inner Shells on HostKey
+| where Timestamp >= ShellTime
+| summarize arg_max(ShellTime, Worker) by Timestamp, Host, Account, Tool, Cmd
+| extend Timestamp, Minutes = round((Timestamp - ShellTime) / 1m, 1)
+| summarize count(), Executions = count(), FirstRemote = min(Timestamp), Cmds = make_set(substring(Cmd, 0, 300), 8), arg_min(Minutes, ShellTime, Worker) by Host, Account, Tool
+| extend Minutes, Severity = iff(Minutes <= PivotMinutes, "High", "Medium")
+| project Severity, Host, Account, Tool, ["Web Worker Process"] = Worker, ["Web Worker Shell (UTC)"] = format_datetime(ShellTime, "yyyy-MM-dd HH:mm:ss"), ["First Remote Execution (UTC)"] = format_datetime(FirstRemote, "yyyy-MM-dd HH:mm:ss"), ["Minutes From Shell To Remote Execution"] = Minutes, Executions, ["First 8 Commands, 300 chars each"] = strcat_array(Cmds, " | ")
+| extend Severity, SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4)
+| sort by SeverityRank asc, ["Minutes From Shell To Remote Execution"] asc
+| project-away SeverityRank
+| project-reorder Severity
+| take 100

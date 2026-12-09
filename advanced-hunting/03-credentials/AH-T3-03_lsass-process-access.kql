@@ -1,0 +1,20 @@
+// HUNT: AH-T3-03 LSASS process access
+// MITRE ATT&CK: T1003.001
+// PURPOSE: Processes that opened LSASS, excluding the expected security and system processes in LsassAccessExclusions.
+// TYPE: Fingerprint
+// TABLES: DeviceEvents
+let Lookback = 7d;
+let LsassAccessExclusions = dynamic(["msmpeng.exe", "mssense.exe", "sensendr.exe", "sensecncproxy.exe", "csrss.exe", "wininit.exe", "services.exe", "svchost.exe", "lsm.exe", "wmiprvse.exe", "vmtoolsd.exe"]);
+DeviceEvents
+| where Timestamp > ago(Lookback)
+| where ActionType == "OpenProcessApiCall"
+| where FileName =~ "lsass.exe"
+| extend SourceProcess = InitiatingProcessFileName
+| where SourceProcess !in~ (LsassAccessExclusions)
+| extend AccessNum = toint(parse_json(AdditionalFields).DesiredAccess), Access = tostring(parse_json(AdditionalFields).DesiredAccess)
+| extend Account = strcat(InitiatingProcessAccountDomain, @"\", InitiatingProcessAccountName)
+| extend Severity = iff(AccessNum in (0x1F0FFF, 0x1010, 0x1410, 0x1FFFFF) or Access in~ ("0x1F0FFF", "0x1010", "0x1410", "0x1FFFFF"), "Critical", "High")
+| extend TimestampUtc = strcat(format_datetime(Timestamp, "yyyy-MM-dd HH:mm:ss"), "Z")
+| project Severity, TimestampUtc, Timestamp, DeviceName, DeviceId, Account, SourceProcess, InitiatingProcessFolderPath, Access, InitiatingProcessCommandLine, InitiatingProcessSHA256
+| sort by Timestamp desc
+| take 100

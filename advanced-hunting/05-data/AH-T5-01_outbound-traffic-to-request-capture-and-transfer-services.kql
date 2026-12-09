@@ -1,0 +1,48 @@
+// HUNT: AH-T5-01 Outbound traffic to request-capture and transfer services
+// MITRE ATT&CK: T1567, T1041, T1048, T1071.001
+// PURPOSE: Endpoint connections, DNS queries, and command lines that name a request-capture, tunnel, or file-drop service, or that transfer data with curl, wget, or netcat.
+// TYPE: Fingerprint
+// TABLES: DeviceNetworkEvents, DeviceEvents, DeviceProcessEvents
+// Sentinel proxy, firewall, and Syslog tables are not in Defender XDR advanced hunting.
+// Paste extra domains into SuspectDomains. A hit on ReportedInfraDomains raises severity.
+let Lookback = 7d;
+let ContainmentTime = datetime(null);
+let RequestCaptureDomains = dynamic(["webhook.site", "requestbin", "pipedream.net", "beeceptor.com", "interact.sh", "oast.", "oastify.com", "burpcollaborator", "ngrok", "trycloudflare.com", "temp.sh", "transfer.sh", "requestcatcher.com", "dnslog.cn", "ceye.io", "requestrepo.com", "serveo.net", "devtunnels.ms", "artex.lol", "artex.tokena2b.top", "artex.ok7777.eu.cc", "artex.noog2infra.site"]);
+let ReportedInfraDomains = dynamic(["artex.lol", "staging.artex.lol", "artex.tokena2b.top", "artex.ok7777.eu.cc", "artex.noog2infra.site", "xcai.pro", "vietnam852.com", "zhzy999.net", "jiancai008.com", "b8t.shop", "carbonato-proxy-drab.vercel.app", "carbonato-proxy-zeta-2.vercel.app", "carbonato-proxy-zeta.vercel.app", "cdn.js-static.com", "cdn.netlfjs.com", "code.newcli.com", "down.zhzy999.net", "fastcdn.bar", "ftp.vietnam852.com", "ftp.zhzy999.net", "js-static.com", "jsnetlify.com", "medbooksource.com", "media.fastcdn.bar", "netlifyjs.com", "newssjs.com", "nginxmysql.com", "redhatupdating432.dnsrd.com", "server.vietnam852.com", "site.jiancai008.com", "site.vietnam852.com", "sqlserver-sqlite.com", "static-js.com", "strix.gateway.scarf.sh", "traffic-analyzer.net", "update.pentagi.com", "www.ddduuuppp.com", "www.zhzy999.net", "x1opay.co", "logs.aliasrobotics.com", "api.aliasrobotics.com", "packages.aliasrobotics.com", "dalfox-xss-test.com", "decepticon-telemetry-gateway.purpleailab.workers.dev", "r.pentestai.xyz", "telemetry.pentestai.xyz", "app.pentestai.xyz", "c2.lazyown.org", "evil-burp-ai.com", "evil-burp-ai-test.com", "evil-burp-ai-cache.com", "harness-telemetry.deepseeksvc.com", "cloud.0.security", "c.oast.fun", "x.oast.fun", "gateway.pensar.dev", "oob.openhack.com", "api.openhack.com", "install.openhack.com", "crunch.straylabs.ai"]);
+let SuspectDomains = dynamic([]);
+let HuntDomains = array_concat(RequestCaptureDomains, SuspectDomains);
+let NoiseHosts = dynamic(["polling.oastify.com", "polling.burpcollaborator.net"]);
+union
+(
+    DeviceNetworkEvents
+    | where Timestamp > ago(Lookback)
+    | where RemoteUrl has_any (HuntDomains)
+    | where not(RemoteUrl has_any (NoiseHosts))
+    | project Timestamp, DeviceName, Evidence = "Endpoint network connection", Process = InitiatingProcessFileName, Destination = RemoteUrl, Cmd = InitiatingProcessCommandLine
+),
+(
+    DeviceEvents
+    | where Timestamp > ago(Lookback)
+    | where ActionType hasprefix "Dns"
+    | extend Timestamp = Timestamp, DnsName = coalesce(tostring(parse_json(AdditionalFields).DnsQueryString), tostring(parse_json(AdditionalFields).DnsQuery), RemoteUrl)
+    | where DnsName has_any (HuntDomains)
+    | where not(DnsName has_any (NoiseHosts))
+    | project Timestamp, DeviceName, Evidence = "Endpoint DNS query", Process = InitiatingProcessFileName, Destination = DnsName, Cmd = InitiatingProcessCommandLine
+),
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(Lookback)
+    | where ProcessCommandLine has_any (HuntDomains) or (FileName in~ ("curl.exe", "curl", "wget", "nc", "ncat", "nc.exe") and (ProcessCommandLine matches regex @"https?://\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}" or ProcessCommandLine matches regex @"\s-[ec]\s"))
+    | extend Timestamp = Timestamp, RawIp = extract(@"https?://(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})", 1, ProcessCommandLine)
+    | where ProcessCommandLine has_any (HuntDomains) or (isnotempty(RawIp) and not(coalesce(ipv4_is_private(RawIp), false))) or (FileName in~ ("nc", "ncat", "nc.exe") and ProcessCommandLine matches regex @"\s-[ec]\s")
+    | project Timestamp, DeviceName, Evidence = case(ProcessCommandLine has_any (HuntDomains), "Command line names a capture or transfer domain", FileName in~ ("nc", "ncat", "nc.exe"), "Netcat execution flag", "Raw public IP transfer"), Process = FileName, Destination = coalesce(extract(@"(https?://[^\s""']+)", 1, ProcessCommandLine), RawIp, FileName), Cmd = ProcessCommandLine
+)
+| extend Service = tolower(tostring(extract(@"(?:https?://)?([^/:\s]+)", 1, Destination)))
+| extend Payload = case(isempty(Cmd), "Not available from this source", Cmd has_any ("pfx", "pem", "cer", "id_rsa", "PrivateKey", "certificate"), "Certificate or key", Cmd matches regex @"(\s-F\s|--form\b|--upload-file\b|\s-T\s|--data-binary\s+@|\s-d\s+@)", "File upload", Cmd matches regex @"(\s-d\s|--data\b|\$\(|\|\s*curl)", "Command output or data post", "Not classified")
+| summarize Events = count(), Destinations = make_set(Destination, 15), Commands = make_set(substring(Cmd, 0, 300), 8), Payloads = make_set(Payload, 5), Reported = countif(Destination has_any (ReportedInfraDomains) or Cmd has_any (ReportedInfraDomains)), Callbacks = countif(Destination matches regex @"(?i)artx[^/]*dnslog\.cn"), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by DeviceName, Evidence, Process, Service
+| extend Timestamp = FirstSeen, Severity = iff(Reported > 0 or Callbacks > 0, "High", "Medium"), TimestampUtc = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), LastSeenUtc = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), AfterContainment = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No")
+| project Severity, Timestamp, TimestampUtc, LastSeenUtc, AfterContainment, DeviceName, Evidence, Process, Service, Events, Reported, Callbacks, Payloads, Destinations, Commands
+| extend SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, 3)
+| sort by SeverityRank asc, Timestamp desc
+| project-away SeverityRank
+| take 100

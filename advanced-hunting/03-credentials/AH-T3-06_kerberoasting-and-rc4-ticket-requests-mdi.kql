@@ -1,0 +1,31 @@
+// HUNT: AH-T3-06 Kerberoasting and RC4 ticket requests
+// MITRE ATT&CK: T1558.003
+// PURPOSE: Accounts that requested RC4 Kerberos service tickets for many distinct services.
+// TYPE: Fingerprint
+// TABLES: IdentityLogonEvents
+let Lookback = 7d;
+let KerberoastMinServices = 5;
+// IdentityLogonEvents has no ticket-encryption column. RC4 is the 4769 value 0x17, read from AdditionalFields.
+IdentityLogonEvents
+| where Timestamp > ago(Lookback)
+| where Protocol =~ "Kerberos"
+| where LogonType in~ ("Resource access", "Resource Access", "Delegated resource access", "Delegated Resource Access")
+| extend Fields = tostring(AdditionalFields)
+| extend EncryptionType = coalesce(
+    tostring(AdditionalFields.TicketEncryptionType),
+    tostring(AdditionalFields.EncryptionType),
+    tostring(AdditionalFields["KERBEROS.ENCRYPTION"]),
+    tostring(AdditionalFields["Encryption"]))
+| extend ServiceName = coalesce(tostring(AdditionalFields.Spns), tostring(AdditionalFields["TO.ACCOUNT"]), TargetDeviceName, TargetAccountDisplayName)
+| where isnotempty(ServiceName)
+| where ServiceName !endswith "$" and ServiceName !has "krbtgt"
+| where EncryptionType in~ ("0x17", "23", "rc4-hmac", "RC4") or Fields has "0x17" or Fields has "rc4-hmac"
+| summarize Tickets = count(), Services = dcount(ServiceName), ServiceSet = make_set(ServiceName, 40), EncryptionSet = make_set(EncryptionType, 4), FirstSeen = min(Timestamp), LastSeen = max(Timestamp), Devices = make_set(DeviceName, 8) by AccountName, AccountDomain, IPAddress
+| where Services >= KerberoastMinServices
+| extend Severity = iff(Services >= 3 * KerberoastMinServices, "High", "Medium")
+| extend Timestamp = FirstSeen
+| extend TimestampUtc = strcat(format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), "Z")
+| extend LastSeenUtc = strcat(format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), "Z")
+| project Severity, TimestampUtc, LastSeenUtc, Timestamp, AccountName, AccountDomain, IPAddress, Tickets, Services, EncryptionSet, Devices, ServiceSet
+| sort by Services desc, Timestamp desc
+| take 100

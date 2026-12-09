@@ -1,0 +1,25 @@
+// DETECTION: CD-04 Offensive agent framework process artifacts
+// MITRE ATT&CK: T1059, T1588.002, T1610
+// PURPOSE: A process command line or path carries a published offensive agent framework artifact, a container exec wrapper, or a default reverse-shell tunnel.
+// FREQUENCY: Continuous (NRT)
+// SEVERITY: High
+// IMPACTED ASSETS: Device
+// TABLES: DeviceProcessEvents
+DeviceProcessEvents
+| where ActionType =~ "ProcessCreated"
+| where ProcessCommandLine matches regex "(?i)__artex\\-exec\\-drop|artex\\-pace:artex\\-pace|\\-o\\ bbot\\-output|cairn\\ serve|cairn\\ dispatch|cairn\\-dispatch\\-|cairn\\-worker\\-container|\\-\\-startup\\-healthcheck\\-only|TSEC_AGENT_TOKEN|pentagi\\-terminal\\-|vxcontrol/kali\\-linux|vxcontrol/pentagi|vxcontrol/scraper|hexstrike_server\\.py|hexstrike_mcp\\.py|cyberstrike\\-ai|tmp/c2/payloads|strix\\-agent|usestrix/strix\\-sandbox|redamon\\-kali"
+    or InitiatingProcessCommandLine matches regex "(?i)__artex\\-exec\\-drop|artex\\-pace:artex\\-pace|\\-o\\ bbot\\-output|cairn\\ serve|cairn\\ dispatch|cairn\\-dispatch\\-|cairn\\-worker\\-container|\\-\\-startup\\-healthcheck\\-only|TSEC_AGENT_TOKEN|pentagi\\-terminal\\-|vxcontrol/kali\\-linux|vxcontrol/pentagi|vxcontrol/scraper|hexstrike_server\\.py|hexstrike_mcp\\.py|cyberstrike\\-ai|tmp/c2/payloads|strix\\-agent|usestrix/strix\\-sandbox|redamon\\-kali"
+    or FolderPath matches regex "(?i)__artex\\-exec\\-drop|artex\\-pace:artex\\-pace|\\-o\\ bbot\\-output|cairn\\ serve|cairn\\ dispatch|cairn\\-dispatch\\-|cairn\\-worker\\-container|\\-\\-startup\\-healthcheck\\-only|TSEC_AGENT_TOKEN|pentagi\\-terminal\\-|vxcontrol/kali\\-linux|vxcontrol/pentagi|vxcontrol/scraper|hexstrike_server\\.py|hexstrike_mcp\\.py|cyberstrike\\-ai|tmp/c2/payloads|strix\\-agent|usestrix/strix\\-sandbox|redamon\\-kali"
+    or FileName matches regex "(?i)__artex\\-exec\\-drop|artex\\-pace:artex\\-pace|\\-o\\ bbot\\-output|cairn\\ serve|cairn\\ dispatch|cairn\\-dispatch\\-|cairn\\-worker\\-container|\\-\\-startup\\-healthcheck\\-only|TSEC_AGENT_TOKEN|pentagi\\-terminal\\-|vxcontrol/kali\\-linux|vxcontrol/pentagi|vxcontrol/scraper|hexstrike_server\\.py|hexstrike_mcp\\.py|cyberstrike\\-ai|tmp/c2/payloads|strix\\-agent|usestrix/strix\\-sandbox|redamon\\-kali"
+    or ProcessCommandLine matches regex "(?i)redamon\\-agent|redamon\\-webapp|redamon\\-recon\\-|redamon\\-docker\\-broker|/opt/mcp_servers/run_servers\\.py|/opt/mcp_servers/tunnel_manager\\.py|redamon\\.sh|XALGORIX_WORKSPACE=|__xalgorix_resolve_path|xalgorix\\-scan\\-init|xalgord/xalgorix|armur\\-ai/pentestswarm|PENTESTSWARM_AUTHORIZED|pentestswarm\\-lab\\-|agent0ai/agent\\-zero|self_update_manager\\.py|/a0/run_ui\\.py|/a0/run_tunnel\\.py|netns\\-probe|system/resolved"
+    or InitiatingProcessCommandLine matches regex "(?i)redamon\\-agent|redamon\\-webapp|redamon\\-recon\\-|redamon\\-docker\\-broker|/opt/mcp_servers/run_servers\\.py|/opt/mcp_servers/tunnel_manager\\.py|redamon\\.sh|XALGORIX_WORKSPACE=|__xalgorix_resolve_path|xalgorix\\-scan\\-init|xalgord/xalgorix|armur\\-ai/pentestswarm|PENTESTSWARM_AUTHORIZED|pentestswarm\\-lab\\-|agent0ai/agent\\-zero|self_update_manager\\.py|/a0/run_ui\\.py|/a0/run_tunnel\\.py|netns\\-probe|system/resolved"
+    or FolderPath matches regex "(?i)redamon\\-agent|redamon\\-webapp|redamon\\-recon\\-|redamon\\-docker\\-broker|/opt/mcp_servers/run_servers\\.py|/opt/mcp_servers/tunnel_manager\\.py|redamon\\.sh|XALGORIX_WORKSPACE=|__xalgorix_resolve_path|xalgorix\\-scan\\-init|xalgord/xalgorix|armur\\-ai/pentestswarm|PENTESTSWARM_AUTHORIZED|pentestswarm\\-lab\\-|agent0ai/agent\\-zero|self_update_manager\\.py|/a0/run_ui\\.py|/a0/run_tunnel\\.py|netns\\-probe|system/resolved"
+    or FileName matches regex "(?i)redamon\\-agent|redamon\\-webapp|redamon\\-recon\\-|redamon\\-docker\\-broker|/opt/mcp_servers/run_servers\\.py|/opt/mcp_servers/tunnel_manager\\.py|redamon\\.sh|XALGORIX_WORKSPACE=|__xalgorix_resolve_path|xalgorix\\-scan\\-init|xalgord/xalgorix|armur\\-ai/pentestswarm|PENTESTSWARM_AUTHORIZED|pentestswarm\\-lab\\-|agent0ai/agent\\-zero|self_update_manager\\.py|/a0/run_ui\\.py|/a0/run_tunnel\\.py|netns\\-probe|system/resolved"
+    or ProcessCommandLine matches regex "(?i)docker\\-network\\-monitor|/opt/gh0st/|CARBONATO_API_KEY"
+    or InitiatingProcessCommandLine matches regex "(?i)docker\\-network\\-monitor|/opt/gh0st/|CARBONATO_API_KEY"
+    or FolderPath matches regex "(?i)docker\\-network\\-monitor|/opt/gh0st/|CARBONATO_API_KEY"
+    or FileName matches regex "(?i)docker\\-network\\-monitor|/opt/gh0st/|CARBONATO_API_KEY"
+    or ProcessCommandLine has "/proc/self/oom_score_adj" and ProcessCommandLine has "exec sh -c"
+    or ProcessCommandLine has "ngrok tcp 4444"
+    or ProcessCommandLine has "chisel client" and ProcessCommandLine has "4444"
+| project Timestamp, ReportId, DeviceId, DeviceName, AccountName, AccountDomain, FileName, FolderPath, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine, SHA256

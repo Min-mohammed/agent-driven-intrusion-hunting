@@ -1,0 +1,30 @@
+// HUNT: AH-T3-04 NTDS and SAM access
+// MITRE ATT&CK: T1003.002, T1003.003
+// PURPOSE: Commands that copy the directory database or registry hives, and file activity on ntds.dit or the SAM, SECURITY, and SYSTEM hives.
+// TYPE: Fingerprint
+// TABLES: DeviceFileEvents, DeviceProcessEvents
+let Lookback = 7d;
+let NtdsMarkers = dynamic(["ntds.dit", "ntdsutil", "diskshadow", "secretsdump", "shadowcopy"]);
+let HiveNames = dynamic(["SAM", "SECURITY", "SYSTEM"]);
+let Commands = DeviceProcessEvents
+| where Timestamp > ago(Lookback)
+| where ProcessCommandLine has_any (NtdsMarkers)
+    or (ProcessCommandLine has "vssadmin" and ProcessCommandLine has "create")
+    or (ProcessCommandLine has "reg" and ProcessCommandLine has "save" and ProcessCommandLine has_any ("sam", "security", "system"))
+    or (ProcessCommandLine has "esentutl" and ProcessCommandLine has "ntds")
+| extend Account = strcat(AccountDomain, @"\", AccountName)
+| extend Detail = substring(ProcessCommandLine, 0, 300)
+| project Timestamp, DeviceName, DeviceId, Account, Process = FileName, Detail, Evidence = "NTDS or hive copy command";
+let Files = DeviceFileEvents
+| where Timestamp > ago(Lookback)
+| where FileName =~ "ntds.dit" or FolderPath has "ntds.dit" or (FolderPath has "config" and FileName in~ (HiveNames))
+| where ActionType in ("FileCreated", "FileModified", "FileRenamed")
+| extend Account = strcat(InitiatingProcessAccountDomain, @"\", InitiatingProcessAccountName)
+| extend Detail = strcat(ActionType, " ", FolderPath)
+| project Timestamp, DeviceName, DeviceId, Account, Process = InitiatingProcessFileName, Detail, Evidence = "NTDS or hive file activity";
+union Commands, Files
+| extend Severity = "High"
+| extend TimestampUtc = strcat(format_datetime(Timestamp, "yyyy-MM-dd HH:mm:ss"), "Z")
+| project Severity, TimestampUtc, Timestamp, DeviceName, DeviceId, Account, Process, Evidence, Detail
+| sort by Timestamp desc
+| take 100

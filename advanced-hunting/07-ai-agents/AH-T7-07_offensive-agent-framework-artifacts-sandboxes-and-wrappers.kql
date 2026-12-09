@@ -1,0 +1,52 @@
+// HUNT: AH-T7-07 Offensive agent framework artifacts, sandboxes, and wrappers
+// MITRE ATT&CK: T1059, T1588.002, T1610
+// PURPOSE: Hosts showing published offensive agent processes or run folders, container command wrappers, Python tool-inventory bursts, non-Jupyter Python listeners on port 8888, Docker worker ports, reverse-shell tunnels, or insecure browser flags.
+// TYPE: Fingerprint
+// TABLES: DeviceProcessEvents, DeviceFileEvents, DeviceNetworkEvents
+// Set ContainmentTime to the UTC containment instant. datetime(null) leaves AfterContainment as not set.
+let Lookback = 7d;
+let ContainmentTime = datetime(null);
+let OffensiveFrameworkProcessMarkers = dynamic(["__artex-exec-drop", "artex-pace:artex-pace", "-o bbot-output", "cairn serve", "cairn dispatch", "cairn-dispatch-", "cairn-worker-container", "--startup-healthcheck-only", "TSEC_AGENT_TOKEN", "pentagi-terminal-", "vxcontrol/kali-linux", "vxcontrol/pentagi", "vxcontrol/scraper", "hexstrike_server.py", "hexstrike_mcp.py", "cyberstrike-ai", "tmp/c2/payloads", "strix-agent", "usestrix/strix-sandbox", "redamon-kali", "redamon-agent", "redamon-webapp", "redamon-recon-", "redamon-docker-broker", "/opt/mcp_servers/run_servers.py", "/opt/mcp_servers/tunnel_manager.py", "redamon.sh", "XALGORIX_WORKSPACE=", "__xalgorix_resolve_path", "xalgorix-scan-init", "xalgord/xalgorix", "armur-ai/pentestswarm", "PENTESTSWARM_AUTHORIZED", "pentestswarm-lab-", "agent0ai/agent-zero", "self_update_manager.py", "/a0/run_ui.py", "/a0/run_tunnel.py", "netns-probe", "system/resolved", "docker-network-monitor", "/opt/gh0st/", "CARBONATO_API_KEY"]);
+let OffensiveFrameworkFileMarkers = dynamic(["/tmp/cairn-prompts/", "/tmp/cairn-pi/", "/skills/tsec-actions/", "/share/cairn/cairn.db", "/tmp/hexstrike_", "hexstrike.log", "/tmp/mcp_msf_resource.rc", "/strix_runs/", "/.hermes/loot/", "/.hermes/skills/security/godmode/", "/opt/gh0st/", ".docker-network-monitor", "/tmp/redamon/", "/.redamon-deploy/", "/.xalgorix/data/", ".xalgorix.env", "xalgorix.service", "/.pentestswarm/", "conversations.db", "graphics-hook-filter64.dll", "graphics-hook_config.bin"]);
+let ProcHits =
+    DeviceProcessEvents
+    | where Timestamp > ago(Lookback)
+    | where ProcessCommandLine has_any (OffensiveFrameworkProcessMarkers) or (ProcessCommandLine has "/proc/self/oom_score_adj" and ProcessCommandLine has "exec sh -c") or (ProcessCommandLine has "caido-cli" and ProcessCommandLine has "--allow-guests") or (ProcessCommandLine has "--disable-web-security" and ProcessCommandLine has "--allow-running-insecure-content") or ProcessCommandLine has "ngrok tcp 4444" or (ProcessCommandLine has "chisel client" and ProcessCommandLine has "4444") or (ProcessCommandLine matches regex @"python3?\s+-m\s+http\.server" and (ProcessCommandLine has "8888" or InitiatingProcessCommandLine has_any (OffensiveFrameworkProcessMarkers)))
+    | project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessCommandLine;
+let ProcRows = ProcHits
+    | extend Signal = case(ProcessCommandLine has_any (OffensiveFrameworkProcessMarkers), "Published offensive agent process or sandbox", ProcessCommandLine has "/proc/self/oom_score_adj", "Container command wrapper adjusting oom_score_adj", ProcessCommandLine has "ngrok tcp 4444" or (ProcessCommandLine has "chisel client" and ProcessCommandLine has "4444"), "Reverse shell tunnel on default handler port 4444", ProcessCommandLine has "--disable-web-security", "Browser launched with web security disabled", ProcessCommandLine has "http.server", "Local Python HTTP file server on port 8888 or agent context", "Guest-enabled local security proxy")
+    | project Timestamp, DeviceName, Signal, Account = AccountName, Process = FileName, Detail = substring(ProcessCommandLine, 0, 260);
+let WhichHits =
+    DeviceProcessEvents
+    | where Timestamp > ago(Lookback)
+    | where FileName in~ ("sh", "dash", "bash") and InitiatingProcessFileName startswith "python" and ProcessCommandLine matches regex @"^(/bin/)?(sh|dash|bash) -c which [\w.+-]+$"
+    | project Timestamp, DeviceName, AccountName, ProcessCommandLine, InitiatingProcessCommandLine;
+let WhichRows = WhichHits
+    | extend Parent = substring(InitiatingProcessCommandLine, 0, 160), Minute = bin(Timestamp, 1m)
+    | summarize Lookups = dcount(ProcessCommandLine), Sample = make_set(ProcessCommandLine, 6), FirstSeen = min(Timestamp), Account = take_any(AccountName) by DeviceName, Parent, Minute
+    | where Lookups >= 40
+    | project Timestamp = FirstSeen, DeviceName, Signal = "Python tool-inventory health burst (40 or more which calls in 1m)", Account, Process = Parent, Detail = strcat(Lookups, " tools: ", strcat_array(Sample, ", "));
+let FileRows =
+    DeviceFileEvents
+    | where Timestamp > ago(Lookback)
+    | where FolderPath has_any (OffensiveFrameworkFileMarkers) or FileName has_any (OffensiveFrameworkFileMarkers)
+    | project Timestamp, DeviceName, Signal = "Published offensive agent run folder or artifact file", Account = InitiatingProcessAccountName, Process = InitiatingProcessFileName, Detail = strcat(FolderPath, " / ", FileName);
+let ListenHits =
+    DeviceNetworkEvents
+    | where Timestamp > ago(Lookback)
+    | where ActionType == "ListeningConnectionCreated"
+    | where (LocalPort == 8888 and InitiatingProcessFileName startswith "python" and not(InitiatingProcessCommandLine has_any ("jupyter", "ipykernel", "notebook", "jupyterlab", "voila", "tensorboard"))) or (LocalPort between (28000 .. 29999) and InitiatingProcessFileName in~ ("docker-proxy", "dockerd", "containerd"))
+    | project Timestamp, DeviceName, LocalPort, InitiatingProcessFileName, InitiatingProcessAccountName, InitiatingProcessCommandLine;
+let ListenRows = ListenHits
+    | extend Kind = iff(LocalPort == 8888, "Non-Jupyter Python listener on port 8888", "Docker worker ports published in 28000-29999")
+    | summarize Ports = make_set(LocalPort, 10), Listeners = dcount(LocalPort), FirstSeen = min(Timestamp), Account = take_any(InitiatingProcessAccountName), Cmd = take_any(substring(InitiatingProcessCommandLine, 0, 200)) by DeviceName, InitiatingProcessFileName, Kind
+    | where Kind startswith "Non-Jupyter" or Listeners >= 2
+    | project Timestamp = FirstSeen, DeviceName, Signal = Kind, Account, Process = InitiatingProcessFileName, Detail = strcat("ports ", tostring(Ports), " ", Cmd);
+union ProcRows, WhichRows, FileRows, ListenRows
+| summarize Events = count(), Accounts = make_set_if(Account, isnotempty(Account), 5), Processes = make_set_if(Process, isnotempty(Process), 6), Details = make_set(Detail, 6), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by DeviceName, Signal
+| extend Timestamp = FirstSeen, Severity = case(Signal startswith "Published" or Signal startswith "Container command wrapper" or Signal startswith "Reverse shell tunnel", "High", "Medium"), TimestampUtc = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), LastSeenUtc = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), AfterContainment = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No")
+| project Severity, Timestamp, TimestampUtc, LastSeenUtc, AfterContainment, DeviceName, Signal, Events, Accounts, Processes, Details
+| extend SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, 3)
+| sort by SeverityRank asc, Events desc
+| project-away SeverityRank
+| take 100

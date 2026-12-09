@@ -1,0 +1,37 @@
+// HUNT: AH-T7-02 Agent runtimes, local LLM servers, and browser automation
+// MITRE ATT&CK: T1059, T1072, T1185
+// PURPOSE: Process command lines that start an agent runtime, an MCP server, a local model server, a headless or remotely driven browser, model gateway software, or a published model backend setting.
+// TYPE: Fingerprint
+// TABLES: DeviceProcessEvents
+// Windows Security, Sysmon, and Linux audit tables from the workbook are not in Defender XDR. Paste approved hosts into ApprovedAiHosts to exclude them.
+let Lookback = 7d;
+let ContainmentTime = datetime(null);
+let ApprovedAiHosts = dynamic([]);
+let AgentRuntimeMarkers = dynamic(["modelcontextprotocol", "mcp-server", "mcp_server", "--mcp", "claude", "codex", "gemini-cli", "aider", "ollama", "llama-server", "lmstudio", "open-interpreter", "playwright", "puppeteer", "--remote-debugging-port", "--headless", "bypassPermissions", "dangerously-skip-permissions", "tomicdd/artex", "congdonglinux/artex", "artex-local", "CLIProxyAPI", "mianhuatang11/artex", "autumn26/artex", "autumn27/artex", "andy1099zz/artex", "dgddw/artex", "ylh440104/artex", "trhhubsd/artex", "harvest_static.py", "spider_mpa.py", "runtime_harvest.js"]);
+let AgentGatewayMarkers = dynamic(["cliproxyapi", "cli-proxy-api", "new-api", "newapi", "one-api", "oneapi"]);
+let ModelBackendSettings = dynamic(["ARTEX_LLM_PROVIDER", "ARTEX_LLM_MODEL", "ARTEX_LLM_BASE_URL", "xcai.pro/v1"]);
+let WebWorkerProcesses = dynamic(["w3wp.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "lighttpd", "php-fpm", "php-cgi.exe", "php.exe", "php", "tomcat.exe", "tomcat9.exe", "tomcat10.exe", "java.exe", "java", "node.exe", "node", "dotnet.exe", "dotnet", "gunicorn", "uwsgi", "coldfusion.exe", "jrun.exe", "beasvc.exe", "sqlservr.exe", "sqlservr", "mysqld.exe", "mysqld", "mariadbd", "postgres"]);
+let WebServiceAccounts = dynamic(["www-data", "apache", "nginx", "tomcat", "httpd", "IIS APPPOOL", "NETWORK SERVICE", "DefaultAppPool"]);
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(Lookback)
+    | where ProcessCommandLine has_any (AgentRuntimeMarkers) or ProcessCommandLine has_any (ModelBackendSettings) or ProcessCommandLine has_any (AgentGatewayMarkers) or FolderPath has_any (AgentRuntimeMarkers) or FolderPath has_any (ModelBackendSettings) or FolderPath has_any (AgentGatewayMarkers) or FileName has_any (AgentRuntimeMarkers) or FileName has_any (ModelBackendSettings) or FileName has_any (AgentGatewayMarkers) or InitiatingProcessFileName has_any (AgentRuntimeMarkers) or InitiatingProcessFileName has_any (ModelBackendSettings) or InitiatingProcessFileName has_any (AgentGatewayMarkers) or InitiatingProcessParentFileName has_any (AgentRuntimeMarkers) or InitiatingProcessParentFileName has_any (ModelBackendSettings) or InitiatingProcessParentFileName has_any (AgentGatewayMarkers)
+    | where ProcessCommandLine has_any (AgentRuntimeMarkers) or FileName has_any (AgentRuntimeMarkers) or ProcessCommandLine has_any (ModelBackendSettings) or ProcessCommandLine has_any (AgentGatewayMarkers) or FileName has_any (AgentGatewayMarkers)
+    | project Timestamp, DeviceName, AccountName, AccountDomain, FileName, FolderPath, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessParentFileName, SHA256
+)
+| extend Host = tolower(DeviceName)
+| where not(Host in~ (ApprovedAiHosts))
+| extend Account = strcat(AccountDomain, @"\", AccountName)
+| extend Parent = tolower(InitiatingProcessFileName)
+| extend Grand = tolower(InitiatingProcessParentFileName)
+| extend Image = tolower(FileName)
+| extend Lineage = case(Parent in~ (WebWorkerProcesses) or Grand in~ (WebWorkerProcesses), "Started under a web worker", Account has_any (WebServiceAccounts) or Account has "SYSTEM", "Service or system account", "User session")
+| extend Match = case(ProcessCommandLine has_any (ModelBackendSettings), "Published model backend settings", ProcessCommandLine has_any (AgentGatewayMarkers) or Image has_any (AgentGatewayMarkers), "Model gateway software", "Agent runtime, local model server, or browser automation")
+| summarize Executions = count(), Commands = make_set(substring(ProcessCommandLine, 0, 300), 8), Parents = make_set(Parent, 5), Hashes = make_set(SHA256, 3), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by DeviceName, Account, Image, FolderPath, Lineage, Match
+| extend Timestamp = FirstSeen, Severity = case(Lineage startswith "Started under a web", "Critical", Match startswith "Published", "High", Lineage startswith "Service", "High", Match startswith "Model gateway", "Low", "Medium"), TimestampUtc = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), LastSeenUtc = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), AfterContainment = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No")
+| project Severity, Timestamp, TimestampUtc, LastSeenUtc, AfterContainment, DeviceName, Account, Image, FolderPath, Match, Lineage, Executions, Parents, Hashes, Commands
+| extend SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, 3)
+| sort by SeverityRank asc, Executions desc
+| project-away SeverityRank
+| take 100

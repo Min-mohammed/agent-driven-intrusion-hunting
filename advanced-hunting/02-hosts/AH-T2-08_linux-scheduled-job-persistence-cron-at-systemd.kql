@@ -1,0 +1,35 @@
+// HUNT: AH-T2-08 Linux scheduled job persistence: cron, at and systemd
+// MITRE ATT&CK: T1053.003, T1053.002, T1053.006
+// PURPOSE: Finds cron, at, and systemd timer persistence from file writes and scheduler commands, and marks web worker or download involvement.
+// TYPE: Fingerprint
+// TABLES: DeviceFileEvents, DeviceProcessEvents
+let Lookback = 7d;
+let WebWorkerProcesses = dynamic(["w3wp.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "lighttpd", "php-fpm", "php-cgi.exe", "php.exe", "php", "tomcat.exe", "tomcat9.exe", "tomcat10.exe", "java.exe", "java", "node.exe", "node", "dotnet.exe", "dotnet", "gunicorn", "uwsgi", "coldfusion.exe", "jrun.exe", "beasvc.exe", "sqlservr.exe", "sqlservr", "mysqld.exe", "mysqld", "mariadbd", "postgres"]);
+let WebServiceAccounts = dynamic(["www-data", "apache", "nginx", "tomcat", "httpd", "IIS APPPOOL", "NETWORK SERVICE", "DefaultAppPool"]);
+let SchedulerPaths = dynamic(["/etc/cron", "/etc/crontab", "/etc/anacrontab", "/var/spool/cron", "/var/spool/at"]);
+let SchedulerRoutineWriters = dynamic(["dpkg", "rpm", "yum", "dnf", "tdnf", "zypper", "microdnf", "apt", "apt-get", "unattended-upgrade", "packagekitd", "cloud-init", "puppet", "chef-client", "ansible-playbook", "salt-minion", "waagent", "logrotate", "snapd"]);
+let FetchMarkers = dynamic(["curl", "wget", "base64", "/dev/tcp", "python", "python3", "perl"]);
+union isfuzzy=true
+    (
+    DeviceFileEvents
+    | where Timestamp > ago(Lookback)
+    | where ActionType in ("FileCreated", "FileModified", "FileRenamed")
+    | where FolderPath has_any (SchedulerPaths) or (FolderPath startswith "/etc" and FileName in~ ("crontab", "anacrontab")) or (FolderPath has "systemd" and FileName endswith ".timer")
+    | project Timestamp, Host = tostring(DeviceName), Source = "File written in a scheduled job folder", Account = tostring(InitiatingProcessAccountName), Writer = tolower(tostring(InitiatingProcessFileName)), Parent = tolower(tostring(InitiatingProcessParentFileName)), Target = iff(FolderPath endswith FileName, tostring(FolderPath), strcat(tostring(FolderPath), "/", tostring(FileName))), Cmd = substring(tostring(InitiatingProcessCommandLine), 0, 300)
+    ),
+    (
+    DeviceProcessEvents
+    | where Timestamp > ago(Lookback)
+    | where FileName in~ ("crontab", "at", "batch", "systemctl") or ProcessCommandLine has_any ("/etc/cron", "/var/spool/cron", "crontab")
+    | where FileName in~ ("crontab", "at", "batch") or (FileName =~ "systemctl" and ProcessCommandLine has "timer") or ProcessCommandLine has_any ("/etc/cron", "/var/spool/cron", "crontab")
+    | project Timestamp, Host = tostring(DeviceName), Source = "Scheduler command", Account = iff(isempty(AccountDomain), tostring(AccountName), strcat(tostring(AccountDomain), @"\", tostring(AccountName))), Writer = tolower(FileName), Parent = tolower(InitiatingProcessFileName), Target = tostring(FolderPath), Cmd = substring(tostring(ProcessCommandLine), 0, 300)
+    )
+| extend Writer, ByWeb = Writer in~ (WebWorkerProcesses) or Parent in~ (WebWorkerProcesses) or Account has_any (WebServiceAccounts), Fetch = Cmd has_any (FetchMarkers), Routine = Writer in~ (SchedulerRoutineWriters) or Parent in~ (SchedulerRoutineWriters)
+| summarize count(), Events = count(), Targets = make_set_if(Target, isnotempty(Target), 10), Cmds = make_set_if(Cmd, isnotempty(Cmd), 5), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by Host, Source, Account, Writer, Parent, ByWeb, Fetch, Routine
+| extend ByWeb, Severity = case(ByWeb, "High", Routine, "Low", Fetch, "High", "Medium")
+| project Severity, Host, Source, Account, ["Writing Process"] = Writer, ["Parent Process"] = Parent, ["Web Worker Or Web Service Account"] = iff(ByWeb, "Yes", "No"), ["Download Or Decode In Command"] = iff(Fetch, "Yes", "No"), ["Routine Writer"] = iff(Routine, "Yes", "No"), Events, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["First 10 Files Or Crontabs"] = strcat_array(Targets, ", "), ["First 5 Commands, 300 chars each"] = strcat_array(Cmds, " | ")
+| extend Severity, SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4)
+| sort by SeverityRank asc, Events desc
+| project-away SeverityRank
+| project-reorder Severity
+| take 200

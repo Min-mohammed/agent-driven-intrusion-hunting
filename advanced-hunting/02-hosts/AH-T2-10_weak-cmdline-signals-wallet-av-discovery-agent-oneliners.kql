@@ -1,0 +1,47 @@
+// HUNT: AH-T2-10 Weak command-line signals: wallet, AV discovery and agent one-liners
+// MITRE ATT&CK: T1552.001, T1518.001, T1018, T1105
+// PURPOSE: Finds command lines that search for wallet material, list security software, or run the bounded download and reachability one-liners used by automated agents.
+// TYPE: Fingerprint
+// TABLES: DeviceProcessEvents
+let Lookback = 7d;
+let ProbeNameMarkers = dynamic(["artex-probe", "ArtexProbe", "artx", "zzz-nonexistent", "zzz_nonexistent", "Notexist-xyz", "redteam", "zz-notexist", "artx-nonexistent", "qa_probe", "qa.audit29a", "zznotexist", "artx2909-zzq7", "hexstrikeXSSTest123", "rEdAm0n1337XsS", "rdmncb=cb", "xalgorix-nonexistent-", "xalgorix-missing-", "XALG0R1XTEST", "evil.pentestswarm.invalid", "191*193", "191%2A193", "hermes-results", "art18-"]);
+let WebWorkerProcesses = dynamic(["w3wp.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "lighttpd", "php-fpm", "php-cgi.exe", "php.exe", "php", "tomcat.exe", "tomcat9.exe", "tomcat10.exe", "java.exe", "java", "node.exe", "node", "dotnet.exe", "dotnet", "gunicorn", "uwsgi", "coldfusion.exe", "jrun.exe", "beasvc.exe", "sqlservr.exe", "sqlservr", "mysqld.exe", "mysqld", "mariadbd", "postgres"]);
+let ShellChildProcesses = dynamic(["cmd.exe", "powershell.exe", "pwsh.exe", "pwsh", "sh", "bash", "dash", "zsh", "curl.exe", "curl", "wget", "certutil.exe", "whoami.exe", "whoami", "net.exe", "net1.exe", "sqlcmd.exe", "bitsadmin.exe", "nltest.exe", "ipconfig.exe", "systeminfo.exe", "tasklist.exe", "rundll32.exe", "python.exe", "python", "python3", "perl", "nc", "ncat", "socat", "nsenter", "useradd", "adduser", "usermod"]);
+let ShellKeyMarkers = dynamic(["x9f3c2b7e", "X-ARTX-KEY", "ARTX-AGENT"]);
+let ExecutionMarkers = dynamic(["MARKER123", "ARTX123", "ARTEX_WRITE_PROBE", "ARTX_PERSIST_OK", "artex_control_marker_zz9q", "ARTEX-PROBE-0001", "x9f3c2b7e", "OSPROBE_"]);
+let CiEncoderMarkers = dynamic(["base64", "base32", "xxd", "openssl enc", "od -A", "ToBase64String"]);
+let CiSecretMarkers = dynamic(["GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "AZURE_CLIENT_SECRET", "/proc/self/environ", "printenv", "CI_JOB_TOKEN"]);
+let WalletToolMarkers = dynamic(["grep", "printenv", "find", "strings", "cat"]);
+let WalletMarkers = dynamic(["WALLET", "MNEMONIC", "PRIV_KEY", "xprv", ".keystore", "seed phrase", "SEED_PHRASE"]);
+let SecuritySoftwareMarkers = dynamic(["AntiVirusProduct", "SecurityCenter2", "CSFalcon", "SentinelOne", "Sophos", "Windows Defender", "MsMpEng", "carbonblack", "cylance", "Cybereason", "wazuh", "falcon-sensor", "cbagent", "cbsensor", "sentinelctl", "osqueryd", "auditd", "clamd", "mdatp", "aide", "tripwire"]);
+let DiscoveryImages = dynamic(["tasklist.exe", "sc.exe", "wmic.exe", "reg.exe", "powershell.exe", "pwsh.exe", "ps", "pgrep", "systemctl", "service", "grep", "ss", "lsmod"]);
+let P = materialize(
+    DeviceProcessEvents
+    | where Timestamp > ago(Lookback)
+    | extend DeviceName, Host = tostring(DeviceName), Account = iff(isempty(AccountDomain), tostring(AccountName), strcat(tostring(AccountDomain), @"\", tostring(AccountName))), Parent = tolower(InitiatingProcessFileName), GrandParent = tolower(InitiatingProcessParentFileName), Image = tolower(FileName), ImagePath = tostring(FolderPath), Cmd = tostring(ProcessCommandLine)
+    | where (Cmd has_any (WalletToolMarkers) and (Cmd has_any (WalletMarkers) or Cmd hasprefix "wallet" or Cmd hasprefix "mnemonic" or Cmd hasprefix "xprv")) or (Cmd has_any (SecuritySoftwareMarkers) and Image in~ (DiscoveryImages)) or (Cmd has "curl" and Cmd has "fail-with-body") or (Cmd has "ping" and Cmd has "for") or (Image in~ (ShellChildProcesses) and Parent in~ (WebWorkerProcesses)) or Cmd has_any (ShellKeyMarkers) or ImagePath has_any (ShellKeyMarkers) or Cmd has_any (ExecutionMarkers) or ImagePath has_any (ExecutionMarkers) or Cmd has_any (ProbeNameMarkers) or ImagePath has_any (ProbeNameMarkers) or (Cmd has_any (CiEncoderMarkers) and Cmd has_any (CiSecretMarkers))
+    | extend Cmd, Pattern = case(Cmd has_any (WalletToolMarkers) and (Cmd has_any (WalletMarkers) or Cmd hasprefix "wallet" or Cmd hasprefix "mnemonic" or Cmd hasprefix "xprv"), "Wallet or seed phrase search", Image in~ (DiscoveryImages) and Cmd has_any (SecuritySoftwareMarkers), "Security software discovery", Cmd has "curl" and Cmd has "fail-with-body" and Cmd has "connect-timeout" and Cmd has "max-time", "Bounded download with machine-readable output", Cmd matches regex @"\bfor\s+\w+\s+in\b.*\bping\s+-c\s*1\b.*\bUP\b.*\bDOWN\b", "Batched reachability check with UP and DOWN labels", ""), Strong = (Image in~ (ShellChildProcesses) and Parent in~ (WebWorkerProcesses)) or Cmd has_any (ShellKeyMarkers) or ImagePath has_any (ShellKeyMarkers) or Cmd has_any (ExecutionMarkers) or ImagePath has_any (ExecutionMarkers) or Cmd has_any (ProbeNameMarkers) or ImagePath has_any (ProbeNameMarkers) or (Cmd has_any (CiEncoderMarkers) and Cmd has_any (CiSecretMarkers))
+    | project Timestamp, Host, Account, Parent, GrandParent, Image, ImagePath, Cmd, Pattern, Strong
+);
+let StrongCover = P
+| where Strong
+| summarize by Host, Bin = bin(Timestamp, 12h)
+| mv-expand Cover = pack_array(Bin - 12h, Bin, Bin + 12h) to typeof(datetime)
+| distinct Host, Cover
+| extend Cover, HasStrong = true;
+let HostKinds = P
+| where isnotempty(Pattern)
+| summarize count(), Kinds = dcount(Pattern) by Host;
+P
+| where isnotempty(Pattern)
+| extend Timestamp, Cover = bin(Timestamp, 12h)
+| join kind=leftouter StrongCover on Host, Cover
+| summarize count(), Executions = count(), UnderWeb = countif(Parent in~ (WebWorkerProcesses) or GrandParent in~ (WebWorkerProcesses)), WithOther = countif(HasStrong == true), Cmds = make_set(substring(Cmd, 0, 300), 6), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by Host, Account, Pattern
+| join kind=leftouter HostKinds on Host
+| extend UnderWeb, Severity = iff(UnderWeb > 0 or WithOther > 0, "Medium", "Low")
+| project Severity, Host, Pattern, Account, Executions, ["Runs Under A Web Worker"] = UnderWeb, ["Other Findings On This Host Within A Day"] = WithOther, ["Kinds Of Signal On This Host"] = coalesce(Kinds, tolong(1)), ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["First 6 Commands, 300 chars each"] = strcat_array(Cmds, " || ")
+| extend Severity, SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4)
+| sort by SeverityRank asc, ["Other Findings On This Host Within A Day"] desc, ["Kinds Of Signal On This Host"] desc, Executions desc
+| project-away SeverityRank
+| project-reorder Severity
+| take 100

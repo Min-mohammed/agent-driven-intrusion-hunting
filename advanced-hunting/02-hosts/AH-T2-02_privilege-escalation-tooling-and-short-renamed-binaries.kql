@@ -1,0 +1,24 @@
+// HUNT: AH-T2-02 Privilege escalation tooling and short renamed binaries
+// MITRE ATT&CK: T1068, T1134.001, T1036.003
+// PURPOSE: Finds executions that name a listed privilege escalation tool, or that run a very short executable name from a user-writable path.
+// TYPE: Fingerprint
+// TABLES: DeviceProcessEvents
+let Lookback = 7d;
+let PrivEscTools = dynamic(["JuicyPotato", "SweetPotato", "RoguePotato", "GodPotato", "BadPotato", "EfsPotato", "SharpEfsPotato", "CoercedPotato", "LocalPotato", "PrintSpoofer", "RogueWinRM", "ysoserial", "winPEAS", "linpeas", "pspy"]);
+let ShortBinaryMaxLen = 3;
+let WritablePaths = dynamic(["Temp", "ProgramData", "Public", "inetpub", "wwwroot", "Tasks", "Downloads", "AppData", "Recycle", "/tmp", "/dev/shm", "/var/tmp"]);
+DeviceProcessEvents
+| where Timestamp > ago(Lookback)
+| where ProcessCommandLine has_any (PrivEscTools) or FileName has_any (PrivEscTools) or FolderPath has_any (PrivEscTools) or (FolderPath has_any (WritablePaths) and (FileName endswith ".exe" or strlen(FileName) <= ShortBinaryMaxLen))
+| extend DeviceName, Host = tostring(DeviceName), Account = iff(isempty(AccountDomain), tostring(AccountName), strcat(tostring(AccountDomain), @"\", tostring(AccountName))), Parent = tolower(InitiatingProcessFileName), Image = tolower(FileName), ImagePath = tostring(FolderPath), Cmd = tostring(ProcessCommandLine), Sha256 = tostring(SHA256)
+| extend Image, NameLen = strlen(tostring(split(Image, ".")[0]))
+| extend Cmd, Match = case(Cmd has_any (PrivEscTools) or Image has_any (PrivEscTools) or ImagePath has_any (PrivEscTools), "Listed tool name", Image endswith ".exe" and NameLen <= ShortBinaryMaxLen and ImagePath has_any (WritablePaths), "Short binary name in user-writable path", not(Image has ".") and strlen(Image) <= ShortBinaryMaxLen and ImagePath has_any (WritablePaths), "Short binary name in user-writable path", "")
+| where isnotempty(Match)
+| summarize count(), Executions = count(), Commands = make_set(substring(Cmd, 0, 300), 10), Parents = make_set(Parent, 5), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by Host, Account, Image, ImagePath, Sha256, Match
+| extend Match, Severity = iff(Match startswith "Listed tool", "High", "Medium")
+| project Severity, Host, Account, Process = Image, Path = ImagePath, SHA256 = Sha256, Match, Executions, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["Parent Processes"] = strcat_array(Parents, ", "), ["First 10 Commands"] = strcat_array(Commands, " || ")
+| extend Severity, SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4)
+| sort by SeverityRank asc, ["First Seen (UTC)"] asc
+| project-away SeverityRank
+| project-reorder Severity
+| take 100

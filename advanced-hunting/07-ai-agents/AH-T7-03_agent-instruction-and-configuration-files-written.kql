@@ -1,0 +1,27 @@
+// HUNT: AH-T7-03 Agent instruction and configuration files written
+// MITRE ATT&CK: T1546, T1554, T1059
+// PURPOSE: Creation or modification of files that instruct or configure agent runtimes, by device, path, and writing process.
+// TYPE: Fingerprint
+// TABLES: DeviceFileEvents
+// Paste approved host names into ApprovedAiHosts to exclude them. Offensive artifact names are raised to High.
+let Lookback = 7d;
+let ContainmentTime = datetime(null);
+let ApprovedAiHosts = dynamic([]);
+let AgentFileMarkers = dynamic(["CLAUDE.md", "AGENTS.md", "SKILL.md", "LEARNINGS.md", "SOUL.md", "prefill.json", ".cursorrules", "mcp.json", ".mcp.json", "claude_desktop_config.json", ".claude", ".codex", ".qwen", ".hermes", "cairn.db", "hexstrike.log", ".xalgorix.env", "authorization.log"]);
+let OffensiveNames = dynamic(["cairn.db", "hexstrike.log", ".xalgorix.env", "authorization.log"]);
+union
+(
+    DeviceFileEvents
+    | where Timestamp > ago(Lookback)
+    | where ActionType in~ ("FileCreated", "FileModified", "FileRenamed")
+    | where FileName has_any (AgentFileMarkers) or FolderPath has_any (AgentFileMarkers)
+    | project Timestamp, DeviceName, FolderPath, FileName, ActionType, InitiatingProcessFileName, InitiatingProcessAccountName, SHA256
+)
+| where not(tolower(DeviceName) in~ (ApprovedAiHosts))
+| summarize Events = count(), Actions = make_set(ActionType, 3), Hashes = make_set(SHA256, 5), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by DeviceName, FolderPath, FileName, InitiatingProcessFileName, InitiatingProcessAccountName
+| extend Timestamp = FirstSeen, Severity = iff(FileName in~ (OffensiveNames), "High", "Medium"), TimestampUtc = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), LastSeenUtc = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), AfterContainment = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No")
+| project Severity, Timestamp, TimestampUtc, LastSeenUtc, AfterContainment, DeviceName, FileName, FolderPath, InitiatingProcessFileName, InitiatingProcessAccountName, Events, Actions, Hashes
+| extend SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, 3)
+| sort by SeverityRank asc, Timestamp asc
+| project-away SeverityRank
+| take 200

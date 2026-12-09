@@ -1,0 +1,54 @@
+// HUNT: AH-T3-10 Decoy and honeytoken touches
+// MITRE ATT&CK: T1552, T1078, T1530
+// PURPOSE: Sign-ins, process commands, file names, and cloud activity that match an exact decoy name.
+// TYPE: IOC-driven
+// TABLES: CloudAppEvents, DeviceFileEvents, DeviceProcessEvents, EntraIdSignInEvents, EntraIdSpnSignInEvents, IdentityLogonEvents
+let Lookback = 7d;
+// Paste exact decoy account names, application IDs, file names, and object names here.
+// The workbook default is empty, so this hunt returns no rows until that list is filled.
+let DecoyNames = dynamic([]);
+let UserSignIns = EntraIdSignInEvents
+| where Timestamp > ago(Lookback)
+| where array_length(DecoyNames) > 0
+| where AccountUpn in~ (DecoyNames) or AccountDisplayName in~ (DecoyNames) or AlternateSignInName in~ (DecoyNames)
+| project Timestamp, Plane = "Entra user sign-in", Actor = AccountUpn, Ip = IPAddress, Action = "Sign-in", Target = AccountUpn, Ok = ErrorCode == 0, Detail = tostring(ErrorCode);
+let SpnSignIns = EntraIdSpnSignInEvents
+| where Timestamp > ago(Lookback)
+| where array_length(DecoyNames) > 0
+| where ServicePrincipalName in~ (DecoyNames) or ApplicationId in~ (DecoyNames) or ServicePrincipalId in~ (DecoyNames)
+| project Timestamp, Plane = "Service principal sign-in", Actor = coalesce(ServicePrincipalName, ApplicationId), Ip = IPAddress, Action = "Service principal sign-in", Target = coalesce(ServicePrincipalName, ApplicationId), Ok = ErrorCode == 0, Detail = tostring(ErrorCode);
+let Cloud = CloudAppEvents
+| where Timestamp > ago(Lookback)
+| where array_length(DecoyNames) > 0
+| where ObjectName in~ (DecoyNames) or ObjectId in~ (DecoyNames) or AccountDisplayName in~ (DecoyNames) or AccountId in~ (DecoyNames) or OAuthAppId in~ (DecoyNames) or ActionType in~ (DecoyNames)
+| project Timestamp, Plane = "Cloud app", Actor = coalesce(AccountDisplayName, AccountId), Ip = IPAddress, Action = ActionType, Target = coalesce(ObjectName, ObjectId), Ok = IsAdminOperation, Detail = ObjectType;
+let Processes = DeviceProcessEvents
+| where Timestamp > ago(Lookback)
+| where array_length(DecoyNames) > 0
+| extend Marker = DecoyNames
+| mv-expand Marker to typeof(string)
+| where indexof(tolower(strcat(ProcessCommandLine, " ", FileName, " ", FolderPath)), tolower(Marker)) >= 0
+| extend Account = strcat(AccountDomain, @"\", AccountName)
+| project Timestamp, Plane = "Process", Actor = Account, Ip = DeviceName, Action = FileName, Target = Marker, Ok = true, Detail = substring(ProcessCommandLine, 0, 240);
+let Files = DeviceFileEvents
+| where Timestamp > ago(Lookback)
+| where array_length(DecoyNames) > 0
+| extend Marker = DecoyNames
+| mv-expand Marker to typeof(string)
+| where indexof(tolower(strcat(FileName, " ", FolderPath)), tolower(Marker)) >= 0
+| extend Account = strcat(InitiatingProcessAccountDomain, @"\", InitiatingProcessAccountName)
+| project Timestamp, Plane = "File", Actor = Account, Ip = DeviceName, Action = ActionType, Target = Marker, Ok = true, Detail = FolderPath;
+let OnPrem = IdentityLogonEvents
+| where Timestamp > ago(Lookback)
+| where array_length(DecoyNames) > 0
+| where AccountName in~ (DecoyNames) or AccountUpn in~ (DecoyNames) or TargetAccountDisplayName in~ (DecoyNames)
+| project Timestamp, Plane = "On-premises logon", Actor = coalesce(AccountUpn, AccountName), Ip = IPAddress, Action = LogonType, Target = coalesce(TargetAccountDisplayName, TargetDeviceName), Ok = isempty(FailureReason), Detail = FailureReason;
+union UserSignIns, SpnSignIns, Cloud, Processes, Files, OnPrem
+| summarize Events = count(), Succeeded = countif(Ok), Actions = make_set(Action, 8), Targets = make_set(Target, 8), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by Plane, Actor, Ip
+| extend Severity = iff(Succeeded > 0, "Critical", "High")
+| extend Timestamp = FirstSeen
+| extend TimestampUtc = strcat(format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), "Z")
+| extend LastSeenUtc = strcat(format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), "Z")
+| project Severity, TimestampUtc, LastSeenUtc, Timestamp, Plane, Actor, Ip, Events, Succeeded, Actions, Targets
+| sort by Timestamp desc
+| take 100

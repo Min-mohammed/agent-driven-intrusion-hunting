@@ -1,0 +1,25 @@
+// HUNT: AH-T3-07 AD FS key material and certificate export
+// MITRE ATT&CK: T1552.004, T1606.002, T1003
+// PURPOSE: Commands that export certificates or AD FS configuration, and directory queries for the AD FS distributed key manager object.
+// TYPE: Fingerprint
+// TABLES: DeviceProcessEvents, IdentityQueryEvents
+let Lookback = 7d;
+let AdfsMarkers = dynamic(["Export-PfxCertificate", "AADInternals", "ADFSDump", "exportPFX", "CertificateSharingContainer", "Export-AdfsDeploymentSQLScript"]);
+let DkmGuids = dynamic(["8d3bca50-1d7e-11d0-a081-00aa006c33ed", "5cb41ed0-0e4c-11d0-a286-00aa003049e2"]);
+let Commands = DeviceProcessEvents
+| where Timestamp > ago(Lookback)
+| where ProcessCommandLine has_any (AdfsMarkers) or InitiatingProcessCommandLine has_any (AdfsMarkers)
+| extend Account = strcat(AccountDomain, @"\", AccountName)
+| project Timestamp, DeviceName, IPAddress = "", Account, Process = FileName, Evidence = "AD FS or certificate export command", Detail = substring(ProcessCommandLine, 0, 300);
+let Queries = IdentityQueryEvents
+| where Timestamp > ago(Lookback)
+| extend Fields = tostring(AdditionalFields)
+| where Query has_any (DkmGuids) or Fields has_any (DkmGuids) or Query has "CertificateSharingContainer" or QueryTarget has "CertificateSharingContainer"
+| extend Account = coalesce(AccountUpn, AccountName)
+| project Timestamp, DeviceName, IPAddress, Account, Process = Application, Evidence = "AD FS key material directory query", Detail = substring(Query, 0, 300);
+union Commands, Queries
+| extend Severity = "High"
+| extend TimestampUtc = strcat(format_datetime(Timestamp, "yyyy-MM-dd HH:mm:ss"), "Z")
+| project Severity, TimestampUtc, Timestamp, DeviceName, IPAddress, Account, Process, Evidence, Detail
+| sort by Timestamp desc
+| take 100

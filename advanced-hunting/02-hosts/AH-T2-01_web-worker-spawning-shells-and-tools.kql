@@ -1,0 +1,20 @@
+// HUNT: AH-T2-01 Web worker spawning shells and tools
+// MITRE ATT&CK: T1505.003, T1059.001, T1059.003, T1059.004
+// PURPOSE: Finds process creations whose parent is a web or application worker and whose child is a shell or common post-exploitation tool.
+// TYPE: Fingerprint
+// TABLES: DeviceProcessEvents
+let Lookback = 7d;
+let WebWorkerProcesses = dynamic(["w3wp.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "lighttpd", "php-fpm", "php-cgi.exe", "php.exe", "php", "tomcat.exe", "tomcat9.exe", "tomcat10.exe", "java.exe", "java", "node.exe", "node", "dotnet.exe", "dotnet", "gunicorn", "uwsgi", "coldfusion.exe", "jrun.exe", "beasvc.exe", "sqlservr.exe", "sqlservr", "mysqld.exe", "mysqld", "mariadbd", "postgres"]);
+let ShellChildProcesses = dynamic(["cmd.exe", "powershell.exe", "pwsh.exe", "pwsh", "sh", "bash", "dash", "zsh", "curl.exe", "curl", "wget", "certutil.exe", "whoami.exe", "whoami", "net.exe", "net1.exe", "sqlcmd.exe", "bitsadmin.exe", "nltest.exe", "ipconfig.exe", "systeminfo.exe", "tasklist.exe", "rundll32.exe", "python.exe", "python", "python3", "perl", "nc", "ncat", "socat", "nsenter", "useradd", "adduser", "usermod"]);
+DeviceProcessEvents
+| where Timestamp > ago(Lookback)
+| where FileName in~ (ShellChildProcesses) and InitiatingProcessFileName in~ (WebWorkerProcesses)
+| extend DeviceName, Host = tostring(DeviceName), Account = iff(isempty(AccountDomain), tostring(AccountName), strcat(tostring(AccountDomain), @"\", tostring(AccountName))), Parent = tolower(InitiatingProcessFileName), Image = tolower(FileName), Cmd = tostring(ProcessCommandLine), Sha256 = tostring(SHA256)
+| summarize count(), Executions = count(), DistinctCommands = dcount(Cmd), Commands = make_set(substring(Cmd, 0, 300), 15), Hashes = make_set(Sha256, 5), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by Host, Parent, Image, Account
+| extend DistinctCommands, Severity = iff(DistinctCommands >= 5, "Critical", "High")
+| project Severity, Host, ["Parent Process"] = Parent, ["Child Process"] = Image, Account, Executions, ["Distinct Commands"] = DistinctCommands, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["First 15 Commands, 300 chars each"] = strcat_array(Commands, " || "), ["First 5 SHA256"] = strcat_array(Hashes, ", ")
+| extend Severity, SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4)
+| sort by SeverityRank asc, ["First Seen (UTC)"] asc
+| project-away SeverityRank
+| project-reorder Severity
+| take 100

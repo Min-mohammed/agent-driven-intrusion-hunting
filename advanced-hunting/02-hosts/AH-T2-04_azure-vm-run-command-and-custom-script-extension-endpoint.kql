@@ -1,0 +1,28 @@
+// HUNT: AH-T2-04 Azure VM Run Command and Custom Script Extension endpoint evidence
+// MITRE ATT&CK: T1651, T1059.001, T1059.004
+// PURPOSE: Finds processes and script files from Run Command and Custom Script Extension handler folders on the endpoint.
+// TYPE: Fingerprint
+// TABLES: DeviceProcessEvents, DeviceFileEvents
+let Lookback = 7d;
+let HandlerMarkers = dynamic(["RunCommandWindows", "RunCommandHandlerWindows", "RunCommandExtension", "CustomScriptExtension", "CustomScriptHandler", "run-command", "run-command-handler", "custom-script"]);
+union isfuzzy=true
+    (
+    DeviceProcessEvents
+    | where Timestamp > ago(Lookback)
+    | where InitiatingProcessFolderPath has_any (HandlerMarkers) or InitiatingProcessCommandLine has_any (HandlerMarkers) or ProcessCommandLine has_any (HandlerMarkers)
+    | project Timestamp, Device = tostring(DeviceName), Evidence = "Process started from extension handler", Account = tostring(AccountName), Detail = strcat(tostring(InitiatingProcessFolderPath), " | ", substring(tostring(ProcessCommandLine), 0, 400))
+    ),
+    (
+    DeviceFileEvents
+    | where Timestamp > ago(Lookback)
+    | where ActionType in ("FileCreated", "FileModified")
+    | where FolderPath has_any (HandlerMarkers)
+    | project Timestamp, Device = tostring(DeviceName), Evidence = "Script file written in handler folder", Account = tostring(InitiatingProcessAccountName), Detail = strcat(FolderPath, " sha256=", SHA256)
+    )
+| extend Evidence, Severity = iff(Evidence startswith "Process", "High", "Medium")
+| project Severity, ["Event (UTC)"] = format_datetime(Timestamp, "yyyy-MM-dd HH:mm:ss"), Device, Evidence, Account, Detail
+| extend Severity, SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4)
+| sort by SeverityRank asc, ["Event (UTC)"] asc
+| project-away SeverityRank
+| project-reorder Severity
+| take 200

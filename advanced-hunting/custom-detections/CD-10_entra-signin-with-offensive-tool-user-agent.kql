@@ -1,0 +1,62 @@
+// DETECTION: CD-10 Entra sign-in with offensive tool user agent
+// MITRE ATT&CK: T1078.004, T1071
+// PURPOSE: A user sign-in carried an offensive tool user agent.
+// FREQUENCY: Hourly
+// SEVERITY: High
+// IMPACTED ASSETS: User
+// TABLES: EntraIdSignInEvents
+let ToolUserAgentMarkers = dynamic([
+    "ARTeX",
+    "artexbot",
+    "CyberStrikeAI",
+    "HexStrike",
+    "HexStrike-HTTP-Framework",
+    "HexStrike-BrowserAgent",
+    "Compatible Exploit",
+    "ArtExVerify",
+    "RedAmon",
+    "xalgorix",
+    "pentestswarm-",
+    "agent-zero/",
+    "antifox-enrich",
+    "antifox-selfupdate",
+    "artex-update-check",
+    "artex-readonly",
+    "artex-pentest",
+    "artex-audit",
+    "agentic-bug-hunter/",
+    "pensar-apex",
+    "PensarBot/",
+    "ARIA-X/",
+    "AutoPT/",
+    "blitzstrike/",
+    "Clearwing/",
+    "clearwing-asm/",
+    "Cybermes/",
+    "decepticon-telemetry/",
+    "decepticon-roe/",
+    "decepticon-http-sandbox/",
+    "Guardian-CLI/",
+    "HackerX WebRequestFramework",
+    "LAzyOwnRedTeam",
+    "LazyOwn/",
+    "Mitsu/",
+    "nebula-chat",
+    "Nebula-Terminal/",
+    "NeuroSploit/",
+    "NeuroSploit-WebShell/",
+    "neurosploit-logship/",
+    "numasec-appsec-probe/",
+    "numasec-knowledge-broker/",
+    "NyxStrike/",
+    "Security-HTTP-Framework/",
+    "Security-BrowserAgent/",
+    "LuaN1aoAgent/",
+    "artex-enrich",
+    "artex-",
+    "Spa-api-recon",
+    "scopeweaver"
+]);
+EntraIdSignInEvents
+| where UserAgent has_any (ToolUserAgentMarkers)
+| project Timestamp, ReportId, AccountObjectId, AccountUpn, IPAddress, UserAgent, Application, ApplicationId, EntraIdDeviceId, ErrorCode

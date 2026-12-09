@@ -1,0 +1,18 @@
+// HUNT: AH-T4-07 Risky user sign-ins and Microsoft Entra ID Protection detections
+// MITRE ATT&CK: T1078.004, T1110.003
+// PURPOSE: Microsoft Entra ID user sign-ins carrying Identity Protection risk detections, elevated risk levels, or at-risk and confirmed-compromised states grouped by source address and account.
+// TYPE: Fingerprint
+// TABLES: EntraIdSignInEvents
+let Lookback = 7d;
+let RiskDetectionTypes = dynamic(["nationStateIP", "passwordSpray", "maliciousIPAddress", "investigationsThreatIntelligence", "anomalousToken", "tokenIssuerAnomaly", "attackerinTheMiddle", "suspiciousAPITraffic"]);
+EntraIdSignInEvents
+| where Timestamp > ago(Lookback)
+| where RiskLevelDuringSignIn >= 50 or RiskLevelAggregated >= 50 or RiskState in (4, 5) or RiskEventTypes has_any (RiskDetectionTypes)
+| summarize Events = count(), Succeeded = countif(ErrorCode == 0), Failed = countif(ErrorCode != 0), DistinctUsers = dcount(AccountUpn), Accounts = make_set(AccountUpn, 15), Apps = make_set(Application, 10), RiskEvents = make_set(RiskEventTypes, 10), Countries = make_set(Country, 5), MaxSignInRisk = max(RiskLevelDuringSignIn), MaxAggRisk = max(RiskLevelAggregated), MaxRiskState = max(RiskState), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by IPAddress
+| extend Severity = case(
+    MaxRiskState == 5 or (Succeeded > 0 and (MaxAggRisk >= 100 or MaxSignInRisk >= 100 or tostring(RiskEvents) has_any ("nationStateIP", "anomalousToken", "tokenIssuerAnomaly", "attackerinTheMiddle"))), "Critical",
+    MaxAggRisk >= 100 or MaxSignInRisk >= 100 or Succeeded > 0, "High",
+    "Medium")
+| project Severity, IPAddress, DistinctUsers, Events, Succeeded, Failed, MaxSignInRisk, MaxAggRisk, MaxRiskState, FirstSeenUtc = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), LastSeenUtc = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), RiskEvents = strcat_array(RiskEvents, ", "), Accounts = strcat_array(Accounts, ", "), Apps = strcat_array(Apps, ", "), Countries = strcat_array(Countries, ", ")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, 2) asc, Succeeded desc, Events desc
+| take 100

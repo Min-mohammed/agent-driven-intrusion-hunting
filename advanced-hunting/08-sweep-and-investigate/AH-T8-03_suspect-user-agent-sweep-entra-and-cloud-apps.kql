@@ -1,0 +1,38 @@
+// HUNT: AH-T8-03 Suspect user agent sweep across Entra and cloud apps
+// MITRE ATT&CK: T1071.001, T1078
+// PURPOSE: Entra user sign-ins, service principal sign-ins, and cloud app events whose user agent matches a published tool marker or a value pasted into SuspectUserAgents.
+// TYPE: IOC-driven
+// TABLES: EntraIdSignInEvents, EntraIdSpnSignInEvents, CloudAppEvents
+// Web server and Graph activity tables from the workbook do not expose a user-agent column in this schema. Paste extra fragments into SuspectUserAgents.
+let Lookback = 7d;
+let ContainmentTime = datetime(null);
+let SuspectUserAgents = dynamic([]);
+let ToolUserAgentMarkers = dynamic(["ARTeX", "artexbot", "CyberStrikeAI", "HexStrike", "HexStrike-HTTP-Framework", "HexStrike-BrowserAgent", "Compatible Exploit", "ArtExVerify", "RedAmon", "xalgorix", "pentestswarm-", "agent-zero/", "antifox-enrich", "antifox-selfupdate", "artex-update-check", "artex-readonly", "artex-pentest", "artex-audit", "agentic-bug-hunter/", "pensar-apex", "PensarBot/", "ARIA-X/", "AutoPT/", "blitzstrike/", "BlitzStrike/", "Clearwing/", "clearwing-asm/", "Cybermes/", "decepticon-telemetry/", "decepticon-roe/", "decepticon-http-sandbox/", "Guardian-CLI/", "HackerX WebRequestFramework", "LAzyOwnRedTeam", "LazyOwn/", "Mitsu/", "nebula-chat", "Nebula-Terminal/", "NeuroSploit/", "NeuroSploit-WebShell/", "neurosploit-logship/", "numasec-appsec-probe/", "numasec-knowledge-broker/", "NyxStrike/", "Security-HTTP-Framework/", "Security-BrowserAgent/", "LuaN1aoAgent/"]);
+let HuntUAs = array_concat(ToolUserAgentMarkers, SuspectUserAgents);
+union
+(
+    EntraIdSignInEvents
+    | where Timestamp > ago(Lookback)
+    | where UserAgent has_any (HuntUAs)
+    | project Timestamp, Source = "EntraIdSignInEvents", IP = IPAddress, Identity = AccountUpn, UserAgent, Target = Application, Detail = strcat("ErrorCode=", ErrorCode, " AppId=", ApplicationId)
+),
+(
+    EntraIdSpnSignInEvents
+    | where Timestamp > ago(Lookback)
+    | where UserAgent has_any (HuntUAs)
+    | project Timestamp, Source = "EntraIdSpnSignInEvents", IP = IPAddress, Identity = strcat(ServicePrincipalName, " ", ApplicationId), UserAgent, Target = ResourceDisplayName, Detail = strcat("ErrorCode=", ErrorCode)
+),
+(
+    CloudAppEvents
+    | where Timestamp > ago(Lookback)
+    | where UserAgent has_any (HuntUAs)
+    | project Timestamp, Source = "CloudAppEvents", IP = IPAddress, Identity = coalesce(AccountId, AccountDisplayName, AccountObjectId), UserAgent, Target = strcat(Application, " ", ActionType), Detail = coalesce(ObjectName, ObjectId)
+)
+| extend Published = iff(UserAgent has_any (ToolUserAgentMarkers), "Yes", "No")
+| summarize Events = count(), Targets = make_set(Target, 10), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by Source, IP, Identity, UserAgent, Published
+| extend Timestamp = FirstSeen, Severity = iff(Published == "Yes", "High", "Medium"), TimestampUtc = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), LastSeenUtc = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), AfterContainment = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No")
+| project Severity, Timestamp, TimestampUtc, LastSeenUtc, AfterContainment, Source, IP, Identity, UserAgent, Published, Events, Targets
+| extend SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, 3)
+| sort by SeverityRank asc, Timestamp asc
+| project-away SeverityRank
+| take 200

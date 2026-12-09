@@ -1,0 +1,42 @@
+// HUNT: AH-T6-01 Host implant persistence and masqueraded binaries
+// MITRE ATT&CK: T1547.001, T1053, T1036.005, T1546.004
+// PURPOSE: Published implant Run keys, scheduled tasks, crontab loops, non-shell profile edits, masqueraded Windows binaries outside system folders, and vulnerable driver drops in user or temp paths.
+// TYPE: Fingerprint
+// TABLES: DeviceProcessEvents, DeviceRegistryEvents, DeviceEvents, DeviceFileEvents
+// Set ContainmentTime to the UTC containment instant. datetime(null) leaves AfterContainment as not set.
+let Lookback = 7d;
+let ContainmentTime = datetime(null);
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(Lookback)
+    | where (ProcessCommandLine has @"CurrentVersion\Run" and ProcessCommandLine matches regex @"(?i)/v\s+""?SystemUpdate\b") or (ProcessCommandLine has "schtasks" and (ProcessCommandLine matches regex @"(?i)/tn\s+""?\\?SystemUpdate\b" or ProcessCommandLine has_any ("CEC15D9B-F4BB-446A-B6E1-C61E74B016A2", "4C33CE3F-7722-4257-AF83-351A4911C159", "Microsoft_UPDATES"))) or (ProcessCommandLine has "@reboot" and ProcessCommandLine has "crontab") or (FileName in~ ("smss.exe", "winlogon.exe", "dllhost.exe", "sihost.exe") and not(FolderPath startswith @"C:\Windows\System32\" or FolderPath startswith @"C:\Windows\SysWOW64\")) or (FileName =~ "MicrosoftEdgeUpdate.exe" and not(FolderPath has @"\Microsoft\EdgeUpdate\" or FolderPath has @"\Microsoft\Temp\"))
+    | project Timestamp, DeviceName, Signal = case(FileName in~ ("smss.exe", "winlogon.exe", "dllhost.exe", "sihost.exe", "MicrosoftEdgeUpdate.exe"), "Masqueraded Windows binary outside expected path", ProcessCommandLine has "@reboot", "Crontab reboot persistence loop", "Published implant persistence command"), Account = AccountName, Process = FileName, Detail = strcat(FolderPath, " ", substring(ProcessCommandLine, 0, 240))
+),
+(
+    DeviceRegistryEvents
+    | where Timestamp > ago(Lookback)
+    | where RegistryKey endswith @"\CurrentVersion\Run" and RegistryValueName =~ "SystemUpdate"
+    | project Timestamp, DeviceName, Signal = "Published implant Run key (SystemUpdate)", Account = InitiatingProcessAccountName, Process = InitiatingProcessFileName, Detail = RegistryValueData
+),
+(
+    DeviceEvents
+    | where Timestamp > ago(Lookback)
+    | where ActionType == "ScheduledTaskCreated"
+    | extend Timestamp = Timestamp, TaskName = tostring(parse_json(AdditionalFields).TaskName), TaskContent = tostring(parse_json(AdditionalFields).TaskContent)
+    | where TaskName =~ @"\SystemUpdate"
+    | project Timestamp, DeviceName, Signal = "Published implant scheduled task (SystemUpdate)", Account = InitiatingProcessAccountName, Process = InitiatingProcessFileName, Detail = substring(TaskContent, 0, 260)
+),
+(
+    DeviceFileEvents
+    | where Timestamp > ago(Lookback)
+    | where (FileName =~ "WinRing0x64.sys" and FolderPath has_any (@"\Users\", @"\ProgramData\", @"\Temp\")) or (FileName in~ ("svchosts.exe", "svcmon32.exe", "wdiag2.exe") and FolderPath has_any (@"\Windows\Temp\", @"\ProgramData\")) or (FileName =~ "com.apple.systemupdate.plist" and FolderPath has "/Library/LaunchAgents/") or (FileName =~ ".bashrc" and ActionType in~ ("FileModified", "FileCreated") and not(InitiatingProcessFileName in~ ("bash", "zsh", "sh", "vim", "vi", "nano", "emacs", "code", "dpkg", "rpm", "apt", "yum", "dnf")))
+    | project Timestamp, DeviceName, Signal = case(FileName =~ "WinRing0x64.sys", "Suspicious driver dropped in user or temp path", FileName =~ ".bashrc", "Non-shell process modified shell profile", "Published implant persistence or payload file"), Account = InitiatingProcessAccountName, Process = InitiatingProcessFileName, Detail = FolderPath
+)
+| summarize Events = count(), Accounts = make_set_if(Account, isnotempty(Account), 5), Processes = make_set_if(Process, isnotempty(Process), 6), Details = make_set(Detail, 6), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by DeviceName, Signal
+| extend Timestamp = FirstSeen, Severity = case(Signal startswith "Masqueraded" or Signal startswith "Suspicious driver" or Signal startswith "Published implant", "High", "Medium"), TimestampUtc = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), LastSeenUtc = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), AfterContainment = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No")
+| project Severity, Timestamp, TimestampUtc, LastSeenUtc, AfterContainment, DeviceName, Signal, Events, Accounts, Processes, Details
+| extend SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, 3)
+| sort by SeverityRank asc, Events desc
+| project-away SeverityRank
+| take 100
