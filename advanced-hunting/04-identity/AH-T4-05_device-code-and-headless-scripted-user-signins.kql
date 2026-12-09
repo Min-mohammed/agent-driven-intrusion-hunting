@@ -1,0 +1,42 @@
+// HUNT: AH-T4-05 Device code sign-ins, headless or scripted clients, and delayed MFA completion
+// MITRE ATT&CK: T1528, T1566, T1078.004, T1111
+// PURPOSE: Entra ID user sign-ins using the device code flow, headless browsers or scripted user agents, and MFA challenges followed by success 1 to 15 minutes later (operator-relayed MFA).
+// TYPE: Fingerprint
+// TABLES: EntraIdSignInEvents
+let Lookback = 7d;
+let HeadlessAndScriptedMarkers = dynamic([
+    "HeadlessChrome", "Playwright", "Puppeteer", "PhantomJS", "Selenium", "WebDriver",
+    "python-requests", "Python-urllib", "aiohttp", "httpx", "Go-http-client", "curl/",
+    "azure-toolkit", "ARTeX", "artexbot", "CyberStrikeAI", "HexStrike", "RedAmon",
+    "xalgorix", "pentestswarm-", "agent-zero/", "Claude-User (claude-code/", "QwenCode/",
+    "KimiCLI/", "opencode/"
+]);
+let DeviceCodeSignIns = EntraIdSignInEvents
+| where Timestamp > ago(Lookback)
+| where EndpointCall has "devicecode" or AuthenticationProcessingDetails has "deviceCode" or UserAgent has "devicecode"
+| summarize Attempts = count(), Succeeded = countif(ErrorCode == 0), Blocked = countif(ErrorCode != 0), Apps = make_set(Application, 10), Resources = make_set(ResourceDisplayName, 10), IPs = make_set(IPAddress, 10), UserAgents = make_set(UserAgent, 5), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by AccountUpn, AccountObjectId
+| extend Signal = "Device code authentication flow"
+| extend Severity = iff(Succeeded > 0, "High", "Medium")
+| project Severity, Signal, AccountUpn, AccountObjectId, Attempts, Succeeded, Blocked, IPs, Apps, Resources, UserAgents, FirstSeen, LastSeen;
+let ScriptedSignIns = EntraIdSignInEvents
+| where Timestamp > ago(Lookback)
+| where UserAgent has_any (HeadlessAndScriptedMarkers)
+| summarize Attempts = count(), Succeeded = countif(ErrorCode == 0), Blocked = countif(ErrorCode != 0), Apps = make_set(Application, 10), Resources = make_set(ResourceDisplayName, 10), IPs = make_set(IPAddress, 10), UserAgents = make_set(UserAgent, 5), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by AccountUpn, AccountObjectId
+| extend Signal = "Headless browser or scripted client sign-in"
+| extend Severity = case(Succeeded > 0 and tostring(UserAgents) has_any ("ARTeX", "artexbot", "HexStrike", "CyberStrikeAI", "RedAmon", "xalgorix"), "Critical", Succeeded > 0, "High", "Medium")
+| project Severity, Signal, AccountUpn, AccountObjectId, Attempts, Succeeded, Blocked, IPs, Apps, Resources, UserAgents, FirstSeen, LastSeen;
+let DelayedMfa = EntraIdSignInEvents
+| where Timestamp > ago(Lookback)
+| where UserAgent has_any (HeadlessAndScriptedMarkers)
+| where ErrorCode in (0, 50074, 50076, 500121)
+| summarize ChallengeTime = minif(Timestamp, ErrorCode in (50074, 50076, 500121)), SuccessTime = maxif(Timestamp, ErrorCode == 0), Attempts = count(), Succeeded = countif(ErrorCode == 0), Blocked = countif(ErrorCode != 0), Apps = make_set(Application, 10), Resources = make_set(ResourceDisplayName, 10), IPs = make_set(IPAddress, 10), UserAgents = make_set(UserAgent, 5) by AccountUpn, AccountObjectId, IPAddress
+| where isnotnull(ChallengeTime) and isnotnull(SuccessTime) and SuccessTime > ChallengeTime
+| extend DelayMinutes = datetime_diff("minute", SuccessTime, ChallengeTime)
+| where DelayMinutes between (1 .. 15)
+| extend Signal = strcat("Delayed MFA completion (", DelayMinutes, " min) from scripted or headless client")
+| extend Severity = "High"
+| project Severity, Signal, AccountUpn, AccountObjectId, Attempts, Succeeded, Blocked, IPs, Apps, Resources, UserAgents, FirstSeen = ChallengeTime, LastSeen = SuccessTime;
+union DeviceCodeSignIns, ScriptedSignIns, DelayedMfa
+| project Severity, Signal, AccountUpn, AccountObjectId, Attempts, Succeeded, Blocked, FirstSeenUtc = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), LastSeenUtc = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), IPs = strcat_array(IPs, ", "), Apps = strcat_array(Apps, ", "), Resources = strcat_array(Resources, ", "), UserAgents = strcat_array(UserAgents, " || ")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, 2) asc, Succeeded desc
+| take 100

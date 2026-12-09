@@ -1,0 +1,28 @@
+// HUNT: AH-T4-02 Service principal token fan-out across multiple resources in 15 minutes
+// MITRE ATT&CK: T1078.004, T1526, T1528
+// PURPOSE: Service principals and managed identities that obtained tokens for more distinct resources in a 15-minute window than in any 15-minute window of the baseline period.
+// TYPE: Fingerprint
+// TABLES: EntraIdSpnSignInEvents
+let Lookback = 7d;
+let BaselineDays = 14d;
+let TokenFanoutMinResources = 3;
+let BaselineMax = EntraIdSpnSignInEvents
+| where Timestamp between (ago(Lookback + BaselineDays) .. ago(Lookback))
+| where ErrorCode == 0 and isnotempty(ResourceDisplayName)
+| summarize WindowResources = dcount(ResourceDisplayName) by ApplicationId, Window = bin(Timestamp, 15m)
+| summarize BaselineMaxResources = max(WindowResources) by ApplicationId;
+EntraIdSpnSignInEvents
+| where Timestamp > ago(Lookback)
+| where ErrorCode == 0 and isnotempty(ResourceDisplayName)
+| summarize DistinctResources = dcount(ResourceDisplayName), Resources = make_set(ResourceDisplayName, 15), DistinctIPs = dcount(IPAddress), IPs = make_set(IPAddress, 10), SignIns = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by ServicePrincipalName, ServicePrincipalId, ApplicationId, IsManagedIdentity, Window = bin(Timestamp, 15m)
+| where DistinctResources >= TokenFanoutMinResources
+| join kind=leftouter BaselineMax on ApplicationId
+| extend BaselineMaxResources = coalesce(BaselineMaxResources, 0)
+| where DistinctResources > BaselineMaxResources
+| extend Severity = case(
+    DistinctResources >= 5 and BaselineMaxResources == 0, "Critical",
+    DistinctResources >= 4 or DistinctIPs >= 2, "High",
+    "Medium")
+| project Severity, WindowUtc = format_datetime(Window, "yyyy-MM-dd HH:mm:ss"), ServicePrincipalName, ServicePrincipalId, ApplicationId, IsManagedIdentity, DistinctResources, BaselineMaxResources, SignIns, DistinctIPs, IPs = strcat_array(IPs, ", "), Resources = strcat_array(Resources, ", "), FirstSeenUtc = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), LastSeenUtc = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, 2) asc, DistinctResources desc
+| take 100

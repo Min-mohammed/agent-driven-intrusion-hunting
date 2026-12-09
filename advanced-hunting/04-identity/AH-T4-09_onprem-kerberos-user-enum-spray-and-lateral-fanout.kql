@@ -1,0 +1,38 @@
+// HUNT: AH-T4-09 On-premises Kerberos user enumeration, password spray, and SMB or WinRM lateral fan-out
+// MITRE ATT&CK: T1589, T1110.003, T1021.002, T1021.006
+// PURPOSE: Source hosts generating bursts of Kerberos unknown-principal or bad-password errors across many accounts, or fanning out across many hosts over SMB, WinRM, or network logons within 10 minutes.
+// TYPE: Fingerprint
+// TABLES: IdentityLogonEvents, DeviceNetworkEvents, DeviceLogonEvents
+let Lookback = 7d;
+let KerbEnumMinAccounts = 25;
+let NetLogonFanoutMinHosts = 10;
+let KerbSpray = IdentityLogonEvents
+| where Timestamp > ago(Lookback)
+| where Protocol =~ "Kerberos" and ActionType == "LogonFailed"
+| where isnotempty(AccountName) and isnotempty(IPAddress)
+| summarize Failures = count(), DistinctAccounts = dcount(AccountName), Reasons = make_set(FailureReason, 5), SampleTargets = make_set(AccountName, 12), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by SourceHost = coalesce(DeviceName, IPAddress), SourceIP = IPAddress, Window = bin(Timestamp, 10m)
+| where DistinctAccounts >= KerbEnumMinAccounts
+| extend Signal = strcat("Kerberos user enumeration or spray (", strcat_array(Reasons, ", "), ")")
+| extend Severity = iff(DistinctAccounts >= 50, "Critical", "High")
+| project Severity, Signal, SourceHost, SourceIP, Window, Events = Failures, DistinctCount = DistinctAccounts, SampleTargets, FirstSeen, LastSeen;
+let SmbWinRmFanout = DeviceNetworkEvents
+| where Timestamp > ago(Lookback)
+| where RemotePort in (445, 5985, 5986) and isnotempty(RemoteIP)
+| summarize Connections = count(), DistinctHosts = dcount(RemoteIP), Ports = make_set(tostring(RemotePort), 5), Processes = make_set(InitiatingProcessFileName, 5), SampleTargets = make_set(RemoteIP, 12), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by SourceHost = DeviceName, SourceIP = LocalIP, Window = bin(Timestamp, 10m)
+| where DistinctHosts >= NetLogonFanoutMinHosts
+| extend Signal = strcat("SMB or WinRM lateral fan-out (ports ", strcat_array(Ports, ","), "; procs ", strcat_array(Processes, ","), ")")
+| extend Severity = iff(DistinctHosts >= 25, "High", "Medium")
+| project Severity, Signal, SourceHost, SourceIP, Window, Events = Connections, DistinctCount = DistinctHosts, SampleTargets, FirstSeen, LastSeen;
+let NetLogonFanout = DeviceLogonEvents
+| where Timestamp > ago(Lookback)
+| where LogonType =~ "Network" and isnotempty(RemoteIP) and isnotempty(AccountName)
+| where AccountName !endswith "$"
+| summarize Logons = count(), DistinctHosts = dcount(DeviceName), Accounts = make_set(AccountName, 5), SampleTargets = make_set(DeviceName, 12), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by SourceHost = coalesce(RemoteDeviceName, RemoteIP), SourceIP = RemoteIP, Window = bin(Timestamp, 10m)
+| where DistinctHosts >= NetLogonFanoutMinHosts
+| extend Signal = strcat("Network logon fan-out across hosts (accounts ", strcat_array(Accounts, ","), ")")
+| extend Severity = iff(DistinctHosts >= 25, "High", "Medium")
+| project Severity, Signal, SourceHost, SourceIP, Window, Events = Logons, DistinctCount = DistinctHosts, SampleTargets, FirstSeen, LastSeen;
+union isfuzzy=true KerbSpray, SmbWinRmFanout, NetLogonFanout
+| project Severity, Signal, SourceHost, SourceIP, WindowUtc = format_datetime(Window, "yyyy-MM-dd HH:mm:ss"), Events, DistinctCount, FirstSeenUtc = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), LastSeenUtc = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), SampleTargets = strcat_array(SampleTargets, ", ")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, 2) asc, DistinctCount desc
+| take 100

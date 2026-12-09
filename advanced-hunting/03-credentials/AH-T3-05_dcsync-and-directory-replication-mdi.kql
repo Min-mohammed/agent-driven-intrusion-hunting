@@ -1,0 +1,40 @@
+// HUNT: AH-T3-05 DCSync and directory replication
+// MITRE ATT&CK: T1003.006
+// PURPOSE: Non-computer accounts that requested directory replication or queried the DS-Replication-Get-Changes rights.
+// TYPE: Fingerprint
+// TABLES: IdentityDirectoryEvents, IdentityQueryEvents
+let Lookback = 7d;
+let ReplicationGuids = dynamic(["1131f6aa-9c07-11d1-f79f-00c04fc2dcd2", "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2", "89e95b76-444d-4c62-991a-0facbeda640c"]);
+// AdditionalFields is dynamic. ACTOR.ACCOUNT is the actor key used by the published MDI DCSync hunt.
+let Replication = IdentityDirectoryEvents
+| where Timestamp > ago(Lookback)
+| where ActionType == "Directory Services replication"
+| extend Actor = coalesce(tostring(AdditionalFields["ACTOR.ACCOUNT"]), AccountUpn, AccountName)
+| where isnotempty(Actor) and Actor !endswith "$"
+| extend Fields = tostring(AdditionalFields)
+| extend Rights = case(
+    Fields has "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2", "Get-Changes-All",
+    Fields has "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2", "Get-Changes",
+    Fields has "89e95b76-444d-4c62-991a-0facbeda640c", "Get-Changes-In-Filtered-Set",
+    "Directory Services replication")
+| project Timestamp, DeviceName, IPAddress, Account = Actor, AccountDomain, Evidence = "Directory Services replication", Detail = Rights;
+let RightQueries = IdentityQueryEvents
+| where Timestamp > ago(Lookback)
+| extend Actor = coalesce(AccountUpn, AccountName)
+| extend Fields = tostring(AdditionalFields)
+| where isnotempty(Actor) and Actor !endswith "$"
+| where Query has_any (ReplicationGuids) or Fields has_any (ReplicationGuids)
+| extend Rights = case(
+    Fields has "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2" or Query has "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2", "Get-Changes-All",
+    Fields has "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2" or Query has "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2", "Get-Changes",
+    "Get-Changes-In-Filtered-Set")
+| project Timestamp, DeviceName, IPAddress, Account = Actor, AccountDomain, Evidence = "Replication right queried", Detail = strcat(Rights, " ", substring(Query, 0, 220));
+union Replication, RightQueries
+| summarize Events = count(), Rights = make_set(Detail, 6), FirstSeen = min(Timestamp), LastSeen = max(Timestamp), Devices = make_set(DeviceName, 8) by Account, AccountDomain, IPAddress, Evidence
+| extend Severity = "High"
+| extend Timestamp = FirstSeen
+| extend TimestampUtc = strcat(format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), "Z")
+| extend LastSeenUtc = strcat(format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), "Z")
+| project Severity, TimestampUtc, LastSeenUtc, Timestamp, Account, AccountDomain, IPAddress, Evidence, Events, Rights, Devices
+| sort by Timestamp desc
+| take 100

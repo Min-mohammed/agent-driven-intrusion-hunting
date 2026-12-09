@@ -1,0 +1,29 @@
+// HUNT: AH-T3-11 AD CS certificate template enumeration and enrollment abuse tooling
+// MITRE ATT&CK: T1649
+// PURPOSE: LDAP queries targeting Active Directory Certificate Services templates or enrollment servers alongside endpoint execution of certificate abuse tools and SAN enrollment commands.
+// TYPE: Fingerprint
+// TABLES: IdentityQueryEvents, DeviceProcessEvents
+let Lookback = 7d;
+let AdcsLdapMarkers = dynamic(["pKICertificateTemplate", "pKIEnrollmentService", "msPKI-Certificate-Name-Flag", "msPKI-Enrollment-Flag", "Certification Authorities", "Enrollment Services"]);
+let AdcsToolMarkers = dynamic(["certify", "certipy", "Get-ADCSTemplate", "Request-Certificate", "pspki", "Edit-ADCS", "san:upn=", "upn="]);
+let LdapEnum = IdentityQueryEvents
+| where Timestamp > ago(Lookback)
+| extend Fields = tostring(AdditionalFields)
+| where Query has_any (AdcsLdapMarkers) or QueryTarget has_any (AdcsLdapMarkers) or Fields has_any (AdcsLdapMarkers)
+| extend Account = coalesce(AccountUpn, AccountName)
+| where isnotempty(Account) and Account !endswith "$"
+| project Timestamp, DeviceName, IPAddress, Account, Process = Application, Evidence = "AD CS template or CA directory query", Detail = substring(coalesce(Query, QueryTarget), 0, 300);
+let ToolExec = DeviceProcessEvents
+| where Timestamp > ago(Lookback)
+| where ProcessCommandLine has_any (AdcsToolMarkers) or FileName has_any ("certify", "certipy") or (FileName =~ "certreq.exe" and ProcessCommandLine has_any ("-submit", "-new", "-attrib"))
+| extend Account = strcat(AccountDomain, @"\", AccountName)
+| project Timestamp, DeviceName, IPAddress = "", Account, Process = FileName, Evidence = "AD CS enrollment or certificate abuse tool", Detail = substring(ProcessCommandLine, 0, 300);
+union LdapEnum, ToolExec
+| summarize Events = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp), Details = make_set(Detail, 8), Processes = make_set(Process, 6) by DeviceName, IPAddress, Account, Evidence
+| extend Severity = iff(Evidence startswith "AD CS enrollment", "High", "Medium")
+| extend Timestamp = FirstSeen
+| extend TimestampUtc = strcat(format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), "Z")
+| extend LastSeenUtc = strcat(format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), "Z")
+| project Severity, TimestampUtc, LastSeenUtc, Timestamp, DeviceName, IPAddress, Account, Evidence, Events, Processes = strcat_array(Processes, ", "), SampleDetails = strcat_array(Details, " || ")
+| sort by Timestamp desc
+| take 100

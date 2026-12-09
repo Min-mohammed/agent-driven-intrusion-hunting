@@ -1,0 +1,74 @@
+// HUNT: AH-T4-03 Microsoft Graph API enumeration, denied bursts, and new endpoints
+// MITRE ATT&CK: T1087.004, T1069.003, T1580, T1526
+// PURPOSE: Identifies identities enumerating Microsoft Graph across multiple directory object families, generating high-denial permission-probing bursts, or calling Graph endpoints never seen in the baseline window.
+// TYPE: Fingerprint
+// TABLES: GraphAPIAuditEvents
+let Lookback = 7d;
+let BaselineDays = 14d;
+let GraphBurstMinPaths = 15;
+let DeniedRatioPct = 20;
+let GraphReconMinPaths = 8;
+let GraphReconMinFamilies = 3;
+let GraphNewEndpointsMin = 5;
+let NormalizePath = (uri:string) {
+    replace_regex(
+        replace_regex(
+            tolower(tostring(split(uri, "?")[0])),
+            @"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+            "{guid}"),
+        @"/\d+(?=/|$)",
+        "/{id}")
+};
+let ClassifyFamily = (p:string) {
+    case(
+        p has "/users", "users",
+        p has "/groups", "groups",
+        p has "/applications" or p has "/serviceprincipals", "apps-spns",
+        p has "/directoryroles" or p has "/rolemanagement" or p has "/roleassignments", "roles",
+        p has "/sites" or p has "/drives" or p has "/shares", "sharepoint-onedrive",
+        p has "/messages" or p has "/mailfolders", "mail",
+        p has "/devices", "devices",
+        p has "/policies" or p has "/conditionalaccess", "policies",
+        "other")
+};
+let BaselinePaths = GraphAPIAuditEvents
+| where Timestamp between (ago(Lookback + BaselineDays) .. ago(Lookback))
+| where isnotempty(ApplicationId) and isnotempty(RequestUri)
+| extend NormPath = NormalizePath(RequestUri)
+| distinct ApplicationId, NormPath;
+let Recent = materialize(
+    GraphAPIAuditEvents
+    | where Timestamp > ago(Lookback)
+    | where isnotempty(RequestUri)
+    | extend Actor = coalesce(ServicePrincipalId, AccountObjectId, ApplicationId)
+    | extend IsAppOnly = isempty(AccountObjectId) and isnotempty(ServicePrincipalId)
+    | extend StatusNum = toint(ResponseStatusCode)
+    | extend IsDenied = StatusNum in (401, 403)
+    | extend IsSuccess = StatusNum >= 200 and StatusNum < 300
+    | extend NormPath = NormalizePath(RequestUri)
+    | extend Family = ClassifyFamily(NormPath)
+    | project Timestamp, Actor, ApplicationId, ServicePrincipalId, AccountObjectId, IsAppOnly, IpAddress, RequestMethod, NormPath, Family, IsDenied, IsSuccess
+);
+let DeniedBursts = Recent
+| summarize Requests = count(), DistinctPaths = dcount(NormPath), Denied = countif(IsDenied), IPs = make_set(IpAddress, 10), SamplePaths = make_set(NormPath, 10), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by Actor, ApplicationId, Window = bin(Timestamp, 1m)
+| extend DeniedPct = round(100.0 * Denied / max_of(Requests, 1), 1)
+| where DistinctPaths >= GraphBurstMinPaths and DeniedPct >= DeniedRatioPct
+| extend Signal = "Denied-share permission probing burst (1m)", Severity = iff(DistinctPaths >= 30 or DeniedPct >= 50, "High", "Medium")
+| project Severity, Signal, Actor, ApplicationId, Requests, DistinctPaths, DeniedPct, DistinctFamilies = 0, IPs, SamplePaths, FirstSeen, LastSeen;
+let AppOnlySweeps = Recent
+| where IsAppOnly and RequestMethod =~ "GET" and IsSuccess and Family != "other"
+| summarize Requests = count(), DistinctPaths = dcount(NormPath), DistinctFamilies = dcount(Family), Families = make_set(Family, 10), IPs = make_set(IpAddress, 10), SamplePaths = make_set(NormPath, 10), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by Actor, ApplicationId, Window = bin(Timestamp, 10m)
+| where DistinctPaths >= GraphReconMinPaths and DistinctFamilies >= GraphReconMinFamilies
+| extend Signal = strcat("App-only multi-family sweep (", strcat_array(Families, ", "), ")"), Severity = iff(DistinctFamilies >= 5 or DistinctPaths >= 20, "High", "Medium")
+| project Severity, Signal, Actor, ApplicationId, Requests, DistinctPaths, DeniedPct = 0.0, DistinctFamilies, IPs, SamplePaths, FirstSeen, LastSeen;
+let NewEndpoints = Recent
+| where IsAppOnly and IsSuccess and isnotempty(ApplicationId)
+| join kind=leftanti BaselinePaths on ApplicationId, NormPath
+| summarize Requests = count(), DistinctPaths = dcount(NormPath), DistinctFamilies = dcount(Family), IPs = make_set(IpAddress, 10), SamplePaths = make_set(NormPath, 10), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by Actor, ApplicationId
+| where DistinctPaths >= GraphNewEndpointsMin
+| extend Signal = "New app-only Graph endpoints vs baseline", Severity = iff(DistinctPaths >= 15, "High", "Medium")
+| project Severity, Signal, Actor, ApplicationId, Requests, DistinctPaths, DeniedPct = 0.0, DistinctFamilies, IPs, SamplePaths, FirstSeen, LastSeen;
+union DeniedBursts, AppOnlySweeps, NewEndpoints
+| project Severity, Signal, Actor, ApplicationId, Requests, DistinctPaths, DistinctFamilies, DeniedPct, FirstSeenUtc = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), LastSeenUtc = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), IPs = strcat_array(IPs, ", "), SamplePaths = strcat_array(SamplePaths, " || ")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, 2) asc, DistinctPaths desc
+| take 100
