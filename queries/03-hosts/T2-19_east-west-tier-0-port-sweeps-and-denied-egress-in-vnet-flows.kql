@@ -1,0 +1,46 @@
+// HUNT: T2-19 East-west tier-0 port sweeps and denied egress bursts in VNet flow analytics
+// MITRE ATT&CK: T1046, T1021, T1041
+// PURPOSE: Internal sources contacting multiple targets or tier-0 administrative ports across VNet flows within 10 minutes, or generating bursts of denied outbound flows.
+// FINGERPRINT
+// TABLES: NTANetAnalytics
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let SuspectIPs = _arr(_i.ip);
+let SuspectV4 = _arr(_i.v4);
+let SuspectV6 = _arr(_i.v6);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _isIocIP = (ip:string) { isnotempty(ip) and array_length(SuspectIPs) > 0 and (tolower(ip) in (SuspectIPs) or (array_length(SuspectV4) > 0 and coalesce(ipv4_is_in_any_range(ip, SuspectV4), false)) or (array_length(SuspectV6) > 0 and coalesce(ipv6_is_in_any_range(ip, SuspectV6), false))) };
+let _f = parse_json("{FilterJson:escapejson}");
+let ExV4 = _arr(_f.exv4);
+let ExV6 = _arr(_f.exv6);
+let _isExIP = (ip:string) { isnotempty(ip) and ((array_length(ExV4) > 0 and coalesce(ipv4_is_in_any_range(ip, ExV4), false)) or (array_length(ExV6) > 0 and coalesce(ipv6_is_in_any_range(ip, ExV6), false))) };
+let Flows = materialize(union isfuzzy=true
+    (datatable(TimeGenerated:datetime, SrcIp:string, DestIp:string, DestPort:int, SrcSubnet:string, DestSubnet:string, SrcVm:string, DestVm:string, FlowStatus:string, FlowType:string, AllowedOutFlows:long, DeniedOutFlows:long, BytesSrcToDest:long)[]),
+    (
+    NTANetAnalytics
+    | where TimeGenerated between (_s .. _e)
+    | where isnotempty(SrcIp)
+    | where (array_length(ExV4) == 0 and array_length(ExV6) == 0) or not(_isExIP(SrcIp))
+    | where not(IocFilter) or TimeGenerated < _s or _isIocIP(SrcIp)
+    | project TimeGenerated, SrcIp = tostring(SrcIp), DestIp = tostring(DestIp), DestPort = toint(DestPort), SrcSubnet = tostring(SrcSubnet), DestSubnet = tostring(DestSubnet), SrcVm = tostring(SrcVm), DestVm = tostring(DestVm), FlowStatus = tostring(FlowStatus), FlowType = tostring(FlowType), AllowedOutFlows = tolong(AllowedOutFlows), DeniedOutFlows = tolong(DeniedOutFlows), BytesSrcToDest = tolong(BytesSrcToDest)
+    ));
+let EastWest = Flows
+    | where FlowType in~ ("IntraVNet", "InterVNet") and FlowStatus =~ "Allowed" and DestPort in (88, 135, 389, 445, 636, 3268, 3389, 5985, 5986)
+    | summarize Targets = dcount(DestIp), Ports = dcount(DestPort), FlowsCount = count(), BytesOut = sum(BytesSrcToDest), PortList = make_set(tostring(DestPort), 10), DestVms = make_set(coalesce(DestVm, DestIp), 10), Subnets = make_set(DestSubnet, 5), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by SrcIp, SrcVm, Window = bin(TimeGenerated, 10m)
+    | where Targets >= 3 or Ports >= 3
+    | extend Signal = "East-west tier-0 port sweep";
+let DeniedBurst = Flows
+    | where FlowStatus =~ "Denied" or DeniedOutFlows > 0
+    | summarize Targets = dcount(DestIp), Ports = dcount(DestPort), FlowsCount = count(), BytesOut = sum(BytesSrcToDest), PortList = make_set(tostring(DestPort), 10), DestVms = make_set(coalesce(DestVm, DestIp), 10), Subnets = make_set(DestSubnet, 5), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by SrcIp, SrcVm, Window = bin(TimeGenerated, 10m)
+    | where Targets >= 5 or Ports >= 5
+    | extend Signal = "Denied outbound flow burst";
+union isfuzzy=true EastWest, DeniedBurst
+| summarize arg_max(Targets, Ports, FlowsCount, BytesOut, PortList, DestVms, Subnets, FirstSeen, LastSeen) by SrcIp, SrcVm, Signal
+| project ["Source IP"] = SrcIp, ["Source VM"] = SrcVm, Signal, ["Distinct Targets"] = Targets, ["Distinct Ports"] = Ports, ["Flow Records"] = FlowsCount, ["Bytes Out"] = BytesOut, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["Ports Seen"] = strcat_array(PortList, ", "), ["First 10 Destinations"] = strcat_array(DestVms, ", "), ["Destination Subnets"] = strcat_array(Subnets, ", ")
+| extend Severity = case(Signal startswith "East-west" and (["Distinct Targets"] >= 5 or ["Distinct Ports"] >= 4), "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Distinct Targets"] desc, ["Distinct Ports"] desc
+| project-reorder Severity
+| take 100

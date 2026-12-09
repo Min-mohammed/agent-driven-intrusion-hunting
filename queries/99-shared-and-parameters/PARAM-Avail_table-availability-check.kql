@@ -13,6 +13,7 @@ union isfuzzy=true
 (ADFPipelineRun | where TimeGenerated between (_s .. _e) | take 1 | project F = "ADFPipelineRun"),
 (ADFSSignInLogs | where TimeGenerated between (_s .. _e) | take 1 | project F = "ADFSSignInLogs"),
 (AGWAccessLogs | where TimeGenerated between (_s .. _e) | take 1 | project F = "AGWAccessLogs"),
+(AGWFirewallLogs | where TimeGenerated between (_s .. _e) | take 1 | project F = "AGWFirewallLogs"),
 (AKSAudit | where TimeGenerated between (_s .. _e) | take 1 | project F = "AKSAudit"),
 (AKSAuditAdmin | where TimeGenerated between (_s .. _e) | take 1 | project F = "AKSAuditAdmin"),
 (ASimDnsActivityLogs | where TimeGenerated between (_s .. _e) | take 1 | project F = "ASimDnsActivityLogs"),
@@ -46,6 +47,7 @@ union isfuzzy=true
 (GitHubAuditLogsV2_CL | where TimeGenerated between (_s .. _e) | take 1 | project F = "GitHubAuditLogsV2_CL"),
 (GitHubAuditLogsV3_CL | where TimeGenerated between (_s .. _e) | take 1 | project F = "GitHubAuditLogsV3_CL"),
 (MicrosoftGraphActivityLogs | where TimeGenerated between (_s .. _e) | take 1 | project F = "MicrosoftGraphActivityLogs"),
+(NTANetAnalytics | where TimeGenerated between (_s .. _e) | take 1 | project F = "NTANetAnalytics"),
 (OAuthAppInfo | where TimeGenerated between (_s .. _e) | take 1 | project F = "OAuthAppInfo"),
 (OfficeActivity | where TimeGenerated between (_s .. _e) | take 1 | project F = "OfficeActivity"),
 (SecurityAlert | where TimeGenerated between (_s .. _e) | take 1 | project F = "SecurityAlert"),
@@ -123,4 +125,6 @@ iff(array_length(set_intersect(s, dynamic(["CommonSecurityLog", "DnsEvents", "AS
 iff(array_length(set_intersect(s, dynamic(["AzD_KeyVault", "AzD_FrontDoor", "AzD_AppGateway", "AGWAccessLogs", "AppServiceHTTPLogs", "W3CIISLog", "SigninLogs", "AADNonInteractiveUserSignInLogs", "AADServicePrincipalSignInLogs", "AADManagedIdentitySignInLogs", "ADFSSignInLogs", "AuditLogs", "MicrosoftGraphActivityLogs", "AzureActivity", "AZKVAuditLogs", "StorageBlobLogs", "StorageFileLogs", "OfficeActivity", "DeviceNetworkEvents", "DeviceLogonEvents", "DeviceProcessEvents", "SecurityEvent", "CommonSecurityLog", "DnsEvents", "AppServiceAuditLogs", "AWSCloudTrail", "SecurityAlert"]))) == 0, "HasAny_42", ""),
 iff(array_length(set_intersect(s, dynamic(["AzD_FrontDoor", "AzD_AppGateway", "AGWAccessLogs", "AppServiceHTTPLogs", "W3CIISLog", "CommonSecurityLog", "SigninLogs", "AADNonInteractiveUserSignInLogs", "MicrosoftGraphActivityLogs"]))) == 0, "HasAny_43", ""),
 iff(array_length(set_intersect(s, dynamic(["DeviceProcessEvents", "DeviceFileEvents", "Event"]))) == 0, "HasAny_44", ""),
-iff(array_length(set_intersect(s, dynamic(["AzD_KeyVault", "AZKVAuditLogs", "AWSCloudTrail", "StorageBlobLogs", "SigninLogs", "AADNonInteractiveUserSignInLogs", "AADServicePrincipalSignInLogs", "AzureActivity"]))) == 0, "HasAny_45", "")), ","), ",")
+iff(array_length(set_intersect(s, dynamic(["AzD_KeyVault", "AZKVAuditLogs", "AWSCloudTrail", "StorageBlobLogs", "SigninLogs", "AADNonInteractiveUserSignInLogs", "AADServicePrincipalSignInLogs", "AzureActivity"]))) == 0, "HasAny_45", ""),
+iff(array_length(set_intersect(s, dynamic(["AGWFirewallLogs"]))) == 0, "Has_AGWFirewallLogs", ""),
+iff(array_length(set_intersect(s, dynamic(["NTANetAnalytics"]))) == 0, "Has_NTANetAnalytics", "")), ","), ",")
