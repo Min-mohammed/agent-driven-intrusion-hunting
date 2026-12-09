@@ -27,7 +27,8 @@ Deploy once and query one or more Microsoft Sentinel / Log Analytics workspaces 
 | `TEST_PLAN.md` | Import checks and four synthetic scenarios with the tiles that should react. |
 | `VALIDATION.md` | Static verification and build record: what was checked, what was not, and residual risks. |
 | `THIRD_PARTY_NOTICES.md` | Upstream attribution, public threat intelligence references, and third-party license notices. |
-| [`queries/`](queries/README.md) | Standalone query files organized by workbook tab with descriptive filenames (`<ID>_<title>.kql`), plus the four hidden parameter queries (`PARAM-*.kql`). |
+| [`queries/`](queries/README.md) | Standalone Sentinel query files organized by workbook tab with descriptive filenames (`<ID>_<title>.kql`), plus the four hidden parameter queries (`PARAM-*.kql`). |
+| [`advanced-hunting/`](advanced-hunting/README.md) | Copy-paste Microsoft Defender XDR Advanced Hunting queries (56 interactive hunts and 10 custom detection rules) using the current Defender XDR and Entra table schemas (`EntraIdSignInEvents`, `EntraIdSpnSignInEvents`, `GraphAPIAuditEvents`, `AgentsInfo`, `Device*`, `Identity*`, `CloudAppEvents`, `OAuthAppInfo`, `Alert*`), plus a static schema verifier. |
 
 ## Deploy
 
