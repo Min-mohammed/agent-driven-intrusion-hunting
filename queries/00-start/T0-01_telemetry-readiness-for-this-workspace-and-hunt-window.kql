@@ -2,7 +2,7 @@
 // MITRE ATT&CK: TA0005
 // PURPOSE: Every table this workbook queries: tier, what it enables, rows and days with data in range, first and last event, coverage state and a retention note.
 // COVERAGE
-// TABLES: SigninLogs, AADNonInteractiveUserSignInLogs, AADServicePrincipalSignInLogs, AADManagedIdentitySignInLogs, ADFSSignInLogs, AuditLogs, MicrosoftGraphActivityLogs, AzureActivity, AzureDiagnostics, AZKVAuditLogs, AGWAccessLogs, AppServiceHTTPLogs, AppServiceConsoleLogs, AppServiceAuditLogs, W3CIISLog, CommonSecurityLog, StorageBlobLogs, StorageFileLogs, ADFPipelineRun, ADFActivityRun, OfficeActivity, DeviceProcessEvents, DeviceNetworkEvents, DeviceFileEvents, DeviceRegistryEvents, DeviceEvents, DeviceLogonEvents, DeviceInfo, SecurityEvent, Event, Syslog, DnsEvents, ASimDnsActivityLogs, AZFWApplicationRule, SecurityAlert, CopilotActivity, AWSCloudTrail, GCPAuditLogs, AgentsInfo, AADAgentRiskEvents, AADRiskyAgents, AzureDevOpsAuditing, AADRiskyServicePrincipals, AADServicePrincipalRiskEvents, OAuthAppInfo, GitHubAuditLogPolling_CL, GitHubAuditLogsV2_CL, GitHubAuditLogsV3_CL, AKSAudit, AKSAuditAdmin
+// TABLES: SigninLogs, AADNonInteractiveUserSignInLogs, AADServicePrincipalSignInLogs, AADManagedIdentitySignInLogs, ADFSSignInLogs, AuditLogs, MicrosoftGraphActivityLogs, AzureActivity, AzureDiagnostics, AZKVAuditLogs, AGWAccessLogs, AppServiceHTTPLogs, AppServiceConsoleLogs, AppServiceAuditLogs, W3CIISLog, CommonSecurityLog, StorageBlobLogs, StorageFileLogs, ADFPipelineRun, ADFActivityRun, OfficeActivity, DeviceProcessEvents, DeviceNetworkEvents, DeviceFileEvents, DeviceRegistryEvents, DeviceEvents, DeviceLogonEvents, DeviceInfo, SecurityEvent, Event, Syslog, DnsEvents, ASimDnsActivityLogs, AZFWApplicationRule, SecurityAlert, CopilotActivity, AWSCloudTrail, GCPAuditLogs, AgentsInfo, AADAgentRiskEvents, AADRiskyAgents, AzureDevOpsAuditing, AADRiskyServicePrincipals, AADServicePrincipalRiskEvents, OAuthAppInfo, GitHubAuditLogPolling_CL, GitHubAuditLogsV2_CL, GitHubAuditLogsV3_CL, AKSAudit, AKSAuditAdmin, AGWFirewallLogs, DNSQueryLogs, NTANetAnalytics, AADRiskyUsers, AADUserRiskEvents, AADProvisioningLogs, IdentityDirectoryEvents, IdentityLogonEvents, IdentityQueryEvents
 let _s = {TimeRange:start};
 let _e = {TimeRange:end};
 let _b = _s - coalesce(toint("{BaselineDays}"), 30) * 1d;
@@ -56,7 +56,16 @@ let Expected = datatable(TableName:string, Plane:string, Tier:string, Enables:st
     "GitHubAuditLogsV2_CL", "Source control", "Optional", "GitHub Enterprise audit events (current connector)",
     "GitHubAuditLogsV3_CL", "Source control", "Optional", "GitHub Enterprise audit events (storage-based connector)",
     "AKSAudit", "Azure data plane", "Optional", "Kubernetes API server audit with get and list requests: secret reads, pod creation, request body for pods when the audit level records it",
-    "AKSAuditAdmin", "Azure data plane", "Optional", "Kubernetes API server audit of changes only: pod and object creation, without get and list requests"
+    "AKSAuditAdmin", "Azure data plane", "Optional", "Kubernetes API server audit of changes only: pod and object creation, without get and list requests",
+    "AGWFirewallLogs", "Web", "High value", "Application Gateway firewall rule matches, including detection-mode matches that the backend still answered",
+    "DNSQueryLogs", "Network", "Supporting", "DNS query name and source address from resolver or private DNS diagnostic logs",
+    "NTANetAnalytics", "Network", "High value", "Virtual network flow analytics: east-west administrative port contacts and denied outbound flow bursts",
+    "AADRiskyUsers", "Identity", "Optional", "Current risk state of user accounts",
+    "AADUserRiskEvents", "Identity", "Optional", "Risk detections on user accounts",
+    "AADProvisioningLogs", "Identity", "Optional", "Inbound and outbound identity provisioning events",
+    "IdentityDirectoryEvents", "Identity", "Optional", "Directory object changes collected from domain controllers",
+    "IdentityLogonEvents", "Identity", "Optional", "Domain logons collected from domain controllers",
+    "IdentityQueryEvents", "Identity", "Optional", "LDAP and name-resolution queries collected from domain controllers"
 ];
 let WindowDays = max_of(tolong(1), tolong((_e - _s) / 1d));
 let Seen = union isfuzzy=true
@@ -410,6 +419,69 @@ let Seen = union isfuzzy=true
     | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
     | where RowsInRange > 0 or RowsInBaseline > 0
     | extend TableName = "AKSAuditAdmin"
+    ),
+    (
+    AGWFirewallLogs
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AGWFirewallLogs"
+    ),
+    (
+    DNSQueryLogs
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "DNSQueryLogs"
+    ),
+    (
+    NTANetAnalytics
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "NTANetAnalytics"
+    ),
+    (
+    AADRiskyUsers
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AADRiskyUsers"
+    ),
+    (
+    AADUserRiskEvents
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AADUserRiskEvents"
+    ),
+    (
+    AADProvisioningLogs
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "AADProvisioningLogs"
+    ),
+    (
+    IdentityDirectoryEvents
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "IdentityDirectoryEvents"
+    ),
+    (
+    IdentityLogonEvents
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "IdentityLogonEvents"
+    ),
+    (
+    IdentityQueryEvents
+    | where TimeGenerated between (_b .. _e)
+    | summarize RowsInRange = countif(TimeGenerated >= _s), RowsInBaseline = countif(TimeGenerated < _s), DaysInRange = dcountif(bin(TimeGenerated, 1d), TimeGenerated >= _s, 0), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated)
+    | where RowsInRange > 0 or RowsInBaseline > 0
+    | extend TableName = "IdentityQueryEvents"
     );
 let Cov = Expected
 | join kind=leftouter Seen on TableName

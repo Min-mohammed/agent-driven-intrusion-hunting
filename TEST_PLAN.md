@@ -150,6 +150,22 @@ Use a test web application, a test user agent and one decoy name that does not e
 | FP-09 | Match is "Tool user agent marker", not "Tool user agent, second signal only". |
 | T3-17 | The test actor and source IP. Severity is Critical if the read or sign-in succeeded, and High if it was denied. An empty Decoy / honeytoken names list returns no rows. |
 
+### Scenario F: certificate subject mismatch, detection-mode firewall match, virtual network sweep, and DNS query logs (version 6.5)
+
+Use a test certificate authority, a test Application Gateway, a test virtual network, and a DNS diagnostic that writes DNSQueryLogs. Wait for ingestion, then set the hunt window to the last 4 hours.
+
+1. From a test account, request a certificate whose subject names a different account, and have the authority issue it. From a second test account, cause 3 denials.
+2. Send 5 requests that a detection-mode firewall rule matches, and confirm the backend returns 200. The firewall log Action is Detected or Matched, and the access log shares the transaction ID.
+3. From one internal address, open allowed virtual network flows to 3 other addresses on port 445 inside 10 minutes. From a second address, produce 5 denied outbound flows in 10 minutes.
+4. Resolve a test name that is on the request-capture list, or a model endpoint name, so the query is written to DNSQueryLogs.
+
+| Tile | Expect |
+|---|---|
+| T3-18 | The issuing requester, Cross-Subject Events greater than 0, Severity Critical when a cross-subject request was issued. The second account is listed when Denied is 3 or more. No rows if events 4886, 4887 and 4888 are not collected. |
+| FP-26 | The test source IP, Backend 2xx at least 5, Severity High. No rows if the firewall log and the access log do not share a transaction ID. |
+| T2-19 | The sweep source with Signal "East-west tier-0 port sweep". The denied source with Signal "Denied outbound flow burst". |
+| T6-03 or T10-01 | A row whose Evidence is "DNS query (DNSQueryLogs)" for the test query name. |
+
 ## 3. Most likely causes of a tile error on first import
 
 | Symptom | Likely cause | Fix |

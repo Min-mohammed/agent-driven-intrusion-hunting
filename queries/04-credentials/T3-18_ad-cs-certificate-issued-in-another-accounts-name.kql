@@ -1,0 +1,33 @@
+// HUNT: T3-18 AD CS certificate requests and issuance naming another account
+// MITRE ATT&CK: T1649
+// PURPOSE: Certificate Authority events 4886, 4887 and 4888 where the subject or attributes do not match the requester, or where a requester triggers repeated issuances or denials.
+// FINGERPRINT
+// TABLES: SecurityEvent
+let _s = {TimeRange:start};
+let _e = {TimeRange:end};
+let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
+let _arr = (d:dynamic) { iff(isnull(d), dynamic([]), d) };
+let _i = parse_json("{IocJson:escapejson}");
+let IocIds = _arr(_i.ids);
+let IocFilter = "{IocMode}" == "filter" and coalesce(toint(_i.n), 0) > 0;
+let _f = parse_json("{FilterJson:escapejson}");
+let ExIds = _arr(_f.exid);
+union isfuzzy=true
+    (datatable(TimeGenerated:datetime, Computer:string, EventID:int, Requester:string, Subject:string, Attributes:string, Disposition:string, NamesSomeoneElse:bool)[]),
+    (
+    SecurityEvent
+    | where TimeGenerated between (_s .. _e)
+    | where EventID in (4886, 4887, 4888)
+    | extend RequesterName = trim_end(@"\$", tostring(split(Requester, @"\")[-1]))
+    | extend NamesSomeoneElse = isnotempty(RequesterName) and isnotempty(strcat(Subject, Attributes)) and indexof(tolower(strcat(Subject, " ", Attributes)), tolower(RequesterName)) < 0
+    | where array_length(ExIds) == 0 or not(tolower(Requester) in (ExIds) or tolower(RequesterName) in (ExIds))
+    | where not(IocFilter) or TimeGenerated < _s or (array_length(IocIds) > 0 and (tolower(Requester) in (IocIds) or tolower(RequesterName) in (IocIds)))
+    | project TimeGenerated, Computer = tostring(Computer), EventID = toint(EventID), Requester = tostring(Requester), Subject = tostring(Subject), Attributes = tostring(Attributes), Disposition = tostring(Disposition), NamesSomeoneElse
+    )
+| summarize Requests = countif(EventID == 4886), Issued = countif(EventID == 4887), Denied = countif(EventID == 4888), CrossSubject = countif(NamesSomeoneElse), Subjects = make_set(Subject, 10), Dispositions = make_set(Disposition, 5), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Computer, Requester
+| where CrossSubject > 0 or Denied >= 3 or Issued >= 10
+| project ["CA Host"] = Computer, Requester, Requests, Issued, Denied, ["Cross-Subject Events"] = CrossSubject, ["First Seen (UTC)"] = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), ["Last Seen (UTC)"] = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), ["After Containment"] = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), ["First 10 Subjects"] = strcat_array(Subjects, ", "), ["First 5 Dispositions"] = strcat_array(Dispositions, ", ")
+| extend Severity = case(["Cross-Subject Events"] > 0 and Issued > 0, "Critical", ["Cross-Subject Events"] > 0 or Denied >= 3, "High", "Medium")
+| sort by case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, Severity == "Low", 3, 4) asc, ["Cross-Subject Events"] desc, Issued desc
+| project-reorder Severity
+| take 100

@@ -2,7 +2,7 @@
 // MITRE ATT&CK: T1071.001, T1588.002
 // PURPOSE: Outbound proxy URLs, endpoint connections and DNS queries reaching published offensive agent update servers, telemetry endpoints, console API paths, remote tool APIs on port 8888, or DNS ownership verification prefixes.
 // FINGERPRINT
-// TABLES: CommonSecurityLog, DnsEvents, ASimDnsActivityLogs, DeviceNetworkEvents
+// TABLES: CommonSecurityLog, DnsEvents, ASimDnsActivityLogs, DNSQueryLogs, DeviceNetworkEvents
 let _s = {TimeRange:start};
 let _e = {TimeRange:end};
 let ContainmentTime = todatetime("{ContainmentTime:escapejson}");
@@ -35,6 +35,13 @@ union isfuzzy=true
     | extend LowName = tolower(tostring(DnsQuery))
     | where LowName has_any (AgentTelemetryDomains) or LowName has_any (AgentDnsProbePrefixes)
     | project TimeGenerated, Src = tostring(coalesce(SrcHostname, SrcIpAddr)), Signal = iff(LowName has_any (AgentTelemetryDomains), "Published update or telemetry DNS lookup", "Published DNS ownership verification prefix"), Target = LowName, Detail = tostring(SrcProcessName)
+    ),
+    (
+    DNSQueryLogs
+    | where TimeGenerated between (_s .. _e)
+    | extend LowName = tolower(tostring(QueryName))
+    | where LowName has_any (AgentTelemetryDomains) or LowName has_any (AgentDnsProbePrefixes)
+    | project TimeGenerated, Src = tostring(SourceIpAddress), Signal = iff(LowName has_any (AgentTelemetryDomains), "Published update or telemetry DNS lookup", "Published DNS ownership verification prefix"), Target = LowName, Detail = tostring(VirtualNetworkId)
     ),
     (
     DeviceNetworkEvents
