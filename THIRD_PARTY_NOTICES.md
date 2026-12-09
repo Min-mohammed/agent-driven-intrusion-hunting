@@ -51,7 +51,14 @@ SOFTWARE.
 
 ---
 
-## 4. Public Threat Intelligence & Schema References
+## 4. Version 6.5 coverage gap analysis
+
+- **Author:** Renzon Cruz
+- **Source:** `agenticir.si`, research report `AIR-DS-2026-001`, Part 1
+- **Use:** The version 6.5 coverage gap analysis. It named the certificate-services, firewall detection-mode, virtual network flow, DNS query log, and user-risk gaps addressed in this release.
+- **What was not copied:** The workbook queries were written for Microsoft Sentinel Log Analytics schemas. No query text from that report is included here.
+
+## 5. Public Threat Intelligence & Schema References
 
 - **Microsoft Threat Intelligence** & **Microsoft Defender XDR / Microsoft Sentinel** public hunting queries and Azure Monitor Logs table schema documentation (`learn.microsoft.com`, `github.com/Azure/Azure-Sentinel`).
 - **Google Threat Intelligence Group & Mandiant**, **Elastic Security Labs**, **Datadog Security Labs**, **CrowdStrike**, **Wiz**, **Huntress**, **Phoenix Security**, **AhnLab ASEC**, **Arkose Labs**, **Harness**, **Cloud Security Alliance**, **CERT-EU**, **CERT-In**, and **FBI FLASH** public reporting (August–November 2026).
@@ -59,7 +66,7 @@ SOFTWARE.
 
 ---
 
-## 5. Transilience AI, `transilience-mdr-rainer`
+## 6. Transilience AI, `transilience-mdr-rainer`
 
 - **Repository:** https://github.com/transilienceai/transilience-mdr-rainer
 - **License:** MIT License

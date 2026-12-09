@@ -76,6 +76,14 @@ This file is generated from the same query text as the workbook, so it cannot li
 | AADRiskyServicePrincipals | RiskState | Identity | Microsoft Entra ID diagnostic setting: RiskyServicePrincipals (needs Workload ID Premium) | High | Not needed |
 | AADRiskyServicePrincipals | ServicePrincipalType | Identity | Microsoft Entra ID diagnostic setting: RiskyServicePrincipals (needs Workload ID Premium) | High | Not needed |
 | AADRiskyServicePrincipals | TimeGenerated | Start, Identity | Microsoft Entra ID diagnostic setting: RiskyServicePrincipals (needs Workload ID Premium) | High | Not needed |
+| AADRiskyUsers | Id | Identity | Microsoft Entra ID diagnostic setting: RiskyUsers | High | Not needed |
+| AADRiskyUsers | RiskDetail | Identity | Microsoft Entra ID diagnostic setting: RiskyUsers | High | Not needed |
+| AADRiskyUsers | RiskLastUpdatedDateTime | Identity | Microsoft Entra ID diagnostic setting: RiskyUsers | High | Not needed |
+| AADRiskyUsers | RiskLevel | Identity | Microsoft Entra ID diagnostic setting: RiskyUsers | High | Not needed |
+| AADRiskyUsers | RiskState | Identity | Microsoft Entra ID diagnostic setting: RiskyUsers | High | Not needed |
+| AADRiskyUsers | TimeGenerated | Start, Identity | Microsoft Entra ID diagnostic setting: RiskyUsers | High | Not needed |
+| AADRiskyUsers | UserDisplayName | Identity | Microsoft Entra ID diagnostic setting: RiskyUsers | High | Not needed |
+| AADRiskyUsers | UserPrincipalName | Identity | Microsoft Entra ID diagnostic setting: RiskyUsers | High | Not needed |
 | AADServicePrincipalRiskEvents | ActivityDateTime | Identity | Microsoft Entra ID diagnostic setting: ServicePrincipalRiskEvents (needs Workload ID Premium) | High | Not needed |
 | AADServicePrincipalRiskEvents | AdditionalInfo | Identity | Microsoft Entra ID diagnostic setting: ServicePrincipalRiskEvents (needs Workload ID Premium) | High | Not needed |
 | AADServicePrincipalRiskEvents | AppId | Identity | Microsoft Entra ID diagnostic setting: ServicePrincipalRiskEvents (needs Workload ID Premium) | High | Not needed |
@@ -90,6 +98,20 @@ This file is generated from the same query text as the workbook, so it cannot li
 | AADServicePrincipalRiskEvents | ServicePrincipalDisplayName | Identity | Microsoft Entra ID diagnostic setting: ServicePrincipalRiskEvents (needs Workload ID Premium) | High | Not needed |
 | AADServicePrincipalRiskEvents | ServicePrincipalId | Identity | Microsoft Entra ID diagnostic setting: ServicePrincipalRiskEvents (needs Workload ID Premium) | High | Not needed |
 | AADServicePrincipalRiskEvents | TimeGenerated | Start, Identity | Microsoft Entra ID diagnostic setting: ServicePrincipalRiskEvents (needs Workload ID Premium) | High | Not needed |
+| AADUserRiskEvents | ActivityDateTime | Identity | Microsoft Entra ID diagnostic setting: UserRiskEvents | High | Not needed |
+| AADUserRiskEvents | AdditionalInfo | Identity | Microsoft Entra ID diagnostic setting: UserRiskEvents | High | Not needed |
+| AADUserRiskEvents | DetectedDateTime | Identity | Microsoft Entra ID diagnostic setting: UserRiskEvents | High | Not needed |
+| AADUserRiskEvents | DetectionTimingType | Identity | Microsoft Entra ID diagnostic setting: UserRiskEvents | High | Not needed |
+| AADUserRiskEvents | Id | Identity | Microsoft Entra ID diagnostic setting: UserRiskEvents | High | Not needed |
+| AADUserRiskEvents | IpAddress | Identity | Microsoft Entra ID diagnostic setting: UserRiskEvents | High | Not needed |
+| AADUserRiskEvents | RiskDetail | Identity | Microsoft Entra ID diagnostic setting: UserRiskEvents | High | Not needed |
+| AADUserRiskEvents | RiskEventType | Identity | Microsoft Entra ID diagnostic setting: UserRiskEvents | High | Not needed |
+| AADUserRiskEvents | RiskLevel | Identity | Microsoft Entra ID diagnostic setting: UserRiskEvents | High | Not needed |
+| AADUserRiskEvents | RiskState | Identity | Microsoft Entra ID diagnostic setting: UserRiskEvents | High | Not needed |
+| AADUserRiskEvents | TimeGenerated | Start, Identity | Microsoft Entra ID diagnostic setting: UserRiskEvents | High | Not needed |
+| AADUserRiskEvents | UserDisplayName | Identity | Microsoft Entra ID diagnostic setting: UserRiskEvents | High | Not needed |
+| AADUserRiskEvents | UserId | Identity | Microsoft Entra ID diagnostic setting: UserRiskEvents | High | Not needed |
+| AADUserRiskEvents | UserPrincipalName | Identity | Microsoft Entra ID diagnostic setting: UserRiskEvents | High | Not needed |
 | AADServicePrincipalSignInLogs | Agent | AI agents | Microsoft Entra ID diagnostic setting: ServicePrincipalSignInLogs | High | Not needed |
 | AADServicePrincipalSignInLogs | AppId | Overview, Credentials, Identity, Azure, Persistence, AI agents, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: ServicePrincipalSignInLogs | High | Not needed |
 | AADServicePrincipalSignInLogs | ClientCredentialType | Identity, Persistence | Microsoft Entra ID diagnostic setting: ServicePrincipalSignInLogs | High | Not needed |
@@ -136,6 +158,15 @@ This file is generated from the same query text as the workbook, so it cannot li
 | AGWAccessLogs | TimeGenerated | Start, Overview, Web, Hosts, Credentials, Data, Persistence, Sweep and investigate, Drill-down (every hunting tab) | Application Gateway diagnostic setting, access log in resource-specific mode | High | Not needed |
 | AGWAccessLogs | UserAgent | Overview, Web, Hosts, Credentials, Data, Persistence, Sweep and investigate | Application Gateway diagnostic setting, access log in resource-specific mode | High | Not needed |
 | AGWAccessLogs | _ResourceId | Start, Overview, Web, Hosts, Credentials, Data, Persistence, Sweep and investigate | Application Gateway diagnostic setting, access log in resource-specific mode | High | Not needed |
+| AGWFirewallLogs | Action | Web | Application Gateway diagnostic setting, firewall log in resource-specific mode | High | Not needed |
+| AGWFirewallLogs | ClientIp | Web | Application Gateway diagnostic setting, firewall log in resource-specific mode | High | Not needed |
+| AGWFirewallLogs | Hostname | Web | Application Gateway diagnostic setting, firewall log in resource-specific mode | High | Not needed |
+| AGWFirewallLogs | Message | Web | Application Gateway diagnostic setting, firewall log in resource-specific mode | High | Not needed |
+| AGWFirewallLogs | RequestUri | Web | Application Gateway diagnostic setting, firewall log in resource-specific mode | High | Not needed |
+| AGWFirewallLogs | RuleId | Web | Application Gateway diagnostic setting, firewall log in resource-specific mode | High | Not needed |
+| AGWFirewallLogs | RuleSetType | Web | Application Gateway diagnostic setting, firewall log in resource-specific mode | High | Not needed |
+| AGWFirewallLogs | TimeGenerated | Start, Web, Visibility gaps | Application Gateway diagnostic setting, firewall log in resource-specific mode | High | Not needed |
+| AGWFirewallLogs | TransactionId | Web | Application Gateway diagnostic setting, firewall log in resource-specific mode | High | Not needed |
 | AKSAudit | AuditId | Azure | AKS diagnostic setting: Kubernetes audit logs (kube-audit), sent to resource-specific tables. Includes get and list requests, so it is large | High | Not needed |
 | AKSAudit | Level | Azure | AKS diagnostic setting: Kubernetes audit logs (kube-audit), sent to resource-specific tables. Includes get and list requests, so it is large | High | Not needed |
 | AKSAudit | ObjectRef | Azure | AKS diagnostic setting: Kubernetes audit logs (kube-audit), sent to resource-specific tables. Includes get and list requests, so it is large | High | Not needed |
@@ -389,6 +420,10 @@ This file is generated from the same query text as the workbook, so it cannot li
 | DnsEvents | IPAddresses | Sweep and investigate, Drill-down (every hunting tab) | DNS connector (legacy agent) for Windows DNS servers | High | Not needed |
 | DnsEvents | Name | Data, AI agents, Sweep and investigate, Drill-down (every hunting tab) | DNS connector (legacy agent) for Windows DNS servers | High | Not needed |
 | DnsEvents | TimeGenerated | Start, Data, AI agents, Sweep and investigate, Visibility gaps, Drill-down (every hunting tab) | DNS connector (legacy agent) for Windows DNS servers | High | Not needed |
+| DNSQueryLogs | QueryName | Data, AI agents | DNS diagnostic setting that writes query name and source address | High | Not needed |
+| DNSQueryLogs | SourceIpAddress | Data, AI agents | DNS diagnostic setting that writes query name and source address | High | Not needed |
+| DNSQueryLogs | TimeGenerated | Start, Data, AI agents, Visibility gaps | DNS diagnostic setting that writes query name and source address | High | Not needed |
+| DNSQueryLogs | VirtualNetworkId | AI agents | DNS diagnostic setting that writes query name and source address | High | Not needed |
 | Event | Computer | Start, Hosts, Credentials, Data, Persistence, AI agents, Sweep and investigate | Azure Monitor Agent data collection rule: Windows event logs (Sysmon operational log, System log) | High | Not needed |
 | Event | EventData | Hosts, Credentials, Data, AI agents, Sweep and investigate | Azure Monitor Agent data collection rule: Windows event logs (Sysmon operational log, System log) | High | Not needed |
 | Event | EventID | Start, Hosts, Credentials, Data, Persistence, AI agents, Sweep and investigate, Visibility gaps | Azure Monitor Agent data collection rule: Windows event logs (Sysmon operational log, System log) | High | Not needed |
@@ -439,6 +474,19 @@ This file is generated from the same query text as the workbook, so it cannot li
 | MicrosoftGraphActivityLogs | UniqueTokenId | Identity, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: MicrosoftGraphActivityLogs | High | Not needed |
 | MicrosoftGraphActivityLogs | UserAgent | Identity, Sweep and investigate | Microsoft Entra ID diagnostic setting: MicrosoftGraphActivityLogs | High | Not needed |
 | MicrosoftGraphActivityLogs | UserId | Overview, Identity, Persistence, Sweep and investigate, Drill-down (every hunting tab) | Microsoft Entra ID diagnostic setting: MicrosoftGraphActivityLogs | High | Not needed |
+| NTANetAnalytics | AllowedOutFlows | Hosts | Virtual network flow logs with traffic analytics | High | Not needed |
+| NTANetAnalytics | BytesSrcToDest | Hosts | Virtual network flow logs with traffic analytics | High | Not needed |
+| NTANetAnalytics | DeniedOutFlows | Hosts | Virtual network flow logs with traffic analytics | High | Not needed |
+| NTANetAnalytics | DestIp | Hosts | Virtual network flow logs with traffic analytics | High | Not needed |
+| NTANetAnalytics | DestPort | Hosts | Virtual network flow logs with traffic analytics | High | Not needed |
+| NTANetAnalytics | DestSubnet | Hosts | Virtual network flow logs with traffic analytics | High | Not needed |
+| NTANetAnalytics | DestVm | Hosts | Virtual network flow logs with traffic analytics | High | Not needed |
+| NTANetAnalytics | FlowStatus | Hosts | Virtual network flow logs with traffic analytics | High | Not needed |
+| NTANetAnalytics | FlowType | Hosts | Virtual network flow logs with traffic analytics | High | Not needed |
+| NTANetAnalytics | SrcIp | Hosts | Virtual network flow logs with traffic analytics | High | Not needed |
+| NTANetAnalytics | SrcSubnet | Hosts | Virtual network flow logs with traffic analytics | High | Not needed |
+| NTANetAnalytics | SrcVm | Hosts | Virtual network flow logs with traffic analytics | High | Not needed |
+| NTANetAnalytics | TimeGenerated | Start, Hosts, Visibility gaps | Virtual network flow logs with traffic analytics | High | Not needed |
 | OAuthAppInfo | AddedOnTime | Persistence | Microsoft Defender XDR connector: OAuthAppInfo (needs app governance in Defender for Cloud Apps) | High | Not needed |
 | OAuthAppInfo | AppName | Persistence | Microsoft Defender XDR connector: OAuthAppInfo (needs app governance in Defender for Cloud Apps) | High | Not needed |
 | OAuthAppInfo | AppOrigin | Persistence | Microsoft Defender XDR connector: OAuthAppInfo (needs app governance in Defender for Cloud Apps) | High | Not needed |
@@ -504,6 +552,10 @@ This file is generated from the same query text as the workbook, so it cannot li
 | SecurityEvent | Status | Identity | Windows Security Events through Azure Monitor Agent | High | Not needed |
 | SecurityEvent | SubjectDomainName | Credentials, Identity, Persistence | Windows Security Events through Azure Monitor Agent | High | Not needed |
 | SecurityEvent | SubjectLogonId | Credentials | Windows Security Events through Azure Monitor Agent | High | Not needed |
+| SecurityEvent | Attributes | Credentials | Windows Security Events through Azure Monitor Agent. Events 4886, 4887 and 4888 are outside the Common set. | High | Not needed |
+| SecurityEvent | Disposition | Credentials | Windows Security Events through Azure Monitor Agent. Events 4886, 4887 and 4888 are outside the Common set. | High | Not needed |
+| SecurityEvent | Requester | Credentials | Windows Security Events through Azure Monitor Agent. Events 4886, 4887 and 4888 are outside the Common set. | High | Not needed |
+| SecurityEvent | Subject | Credentials | Windows Security Events through Azure Monitor Agent. Events 4886, 4887 and 4888 are outside the Common set. | High | Not needed |
 | SecurityEvent | SubjectUserName | Credentials, Identity, Persistence, Sweep and investigate, Drill-down (every hunting tab) | Windows Security Events through Azure Monitor Agent | High | Not needed |
 | SecurityEvent | TargetUserName | Credentials, Identity, Persistence, Sweep and investigate, Drill-down (every hunting tab) | Windows Security Events through Azure Monitor Agent | High | Not needed |
 | SecurityEvent | TimeGenerated | Start, Hosts, Credentials, Identity, Data, Persistence, AI agents, Sweep and investigate, Visibility gaps, Drill-down (every hunting tab) | Windows Security Events through Azure Monitor Agent | High | Not needed |
@@ -634,10 +686,18 @@ Column names are only part of the risk. These are the operation names, literal v
 - **No RequestId on service principal sign-ins.** The token trace uses `UniqueTokenIdentifier`, which is the documented match for the `uti` claim in AzureActivity and for `SignInActivityId` in MicrosoftGraphActivityLogs.
 - **No Front Door resource-specific table.** The table reference lists no AFDAccessLog table; Front Door access logs are read from AzureDiagnostics only.
 - **Diagnostic settings are not in Azure Resource Graph.** The Start tab shows the resource inventory from Resource Graph, the resources that sent logs in the range from the workspace, and the diagnostic settings of one selected resource through Azure Resource Manager.
-- **Advanced hunting only tables are not used.** No EntraIdSpnSignInEvents, CloudAppEvents, CloudKeyVaultEvents or similar. A published vendor hunt for bulk Key Vault reads was re-expressed over AzureDiagnostics and AZKVAuditLogs.
-- **Several Windows event fields are not SecurityEvent columns.** TicketEncryptionType, the 5136 attribute fields and the 4698 task name are read from the EventData XML.
+- **Advanced hunting only tables are not used.** EntraIdSpnSignInEvents and similar advanced-hunting tables are not queried. CloudAppEvents is a Sentinel table from the Defender for Cloud Apps connector, not an advanced-hunting-only table, and this workbook still does not read it. A published vendor hunt for bulk Key Vault reads was re-expressed over AzureDiagnostics and AZKVAuditLogs.
+- **Several Windows event fields are not SecurityEvent columns.** TicketEncryptionType, the 5136 attribute fields and the 4698 task name are read from the EventData XML. T3-14 requires SecurityEvent 4769, which is outside the Sentinel Common Security Events set. T3-18 requires 4886, 4887 and 4888, which are also outside that set. Collect them with a custom or All Events collection on the domain controllers and certificate authorities.
 - **DeviceEvents has no documented LsassAccess action type.** The LSASS tile uses OpenProcessApiCall on lsass.exe and Sysmon event 10.
 - **Log Analytics Device tables use TimeGenerated.** Timestamp is not used anywhere.
+
+## Version 6.5 notes
+
+T3-18 reads SecurityEvent 4886, 4887 and 4888. The columns added for that tile are Requester, Subject, Attributes and Disposition. RequestId is on those events and is not read. Event 4769, required by T3-14, and events 4886 to 4888 are outside the Sentinel Common Security Events set.
+
+FP-26 reads AGWFirewallLogs and AGWAccessLogs. The firewall columns are Action, ClientIp, Hostname, Message, RequestUri, RuleId, RuleSetType, TimeGenerated and TransactionId. T2-19 reads NTANetAnalytics. T4-20 also reads AADRiskyUsers and AADUserRiskEvents. DNSQueryLogs is read beside DnsEvents and ASimDnsActivityLogs. T0-01 also probes AADProvisioningLogs, IdentityDirectoryEvents, IdentityLogonEvents and IdentityQueryEvents.
+
+CloudAppEvents is a Sentinel table, not an advanced-hunting-only table. The workbook still does not query it.
 
 ## Version 6.4 notes
 

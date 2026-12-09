@@ -2,7 +2,7 @@
 
 Static build verification record for this release.
 
-Date: 2026-12-07. Version 6.4. Scope: the workbook JSON, the ARM template, the 176 queries they contain and the four hidden parameter queries.
+Date: 2026-12-09. Version 6.5. Scope: the workbook JSON, the ARM template, the 179 workbook queries they contain, the four hidden parameter queries, and 182 `.kql` files.
 
 ## Verification scope
 
@@ -134,6 +134,23 @@ Implementation adaptations for Sentinel Log Analytics: the Kubernetes rules keep
 
 Checks added by this version: every new and changed query was parsed and resolved against the table schema with the Kusto language library, offline, with parameter tokens replaced by literals. The three tiles that cannot be checked that way (T4-10, T8-03 and T9-01 use a customer-chosen table name and a chart grain) were checked with sample literals for those tokens.
 
+## What version 6.5 added
+
+Version 6.5 adds three hunts and extends DNS, user-risk and telemetry readiness. The coverage gap analysis is credited to Renzon Cruz, `agenticir.si`, report `AIR-DS-2026-001` Part 1, in `THIRD_PARTY_NOTICES.md`. Counts below come from `wb_sync_verify.py --sync --verify --check-new-tests` on 2026-12-09.
+
+| Change | In the workbook |
+|---|---|
+| T3-18 | SecurityEvent 4886, 4887 and 4888. A cross-subject issuance is Critical. Repeated denials or issuances are listed without a cross-subject match. Gated on Has_SecurityEvent. Events 4886 to 4888, and event 4769 used by T3-14, are outside the Sentinel Common Security Events set. |
+| FP-26 | AGWFirewallLogs detection-mode matches joined to AGWAccessLogs on TransactionId, kept only when the backend returned 2xx. Gated on Has_AGWFirewallLogs. |
+| T2-19 | NTANetAnalytics east-west administrative-port sweeps and denied outbound bursts in 10-minute windows. Gated on Has_NTANetAnalytics. |
+| DNSQueryLogs | Third DNS leg on T6-00, T6-03, T10-00, T10-01, T10-12 and T10-15. The availability flags for those tiles include DNSQueryLogs. |
+| T4-20 | AADRiskyUsers and AADUserRiskEvents beside the service principal risk tables. Suspect accounts match the user principal name. HasAny_26 includes both new tables. |
+| Readiness | T0-01 probes AGWFirewallLogs, DNSQueryLogs, NTANetAnalytics, AADRiskyUsers, AADUserRiskEvents, AADProvisioningLogs, IdentityDirectoryEvents, IdentityLogonEvents and IdentityQueryEvents. T9-01 adds firewall, virtual network flow, and domain identity rows, and DNSQueryLogs closes the DNS blind spot. |
+
+`wb_sync_verify.py` result on 2026-12-09: `RESULT: PASS (0 errors, 0 warnings)`.
+
+`STATS: arm_resource_bytes=2181676 (limit 4194304); items=691; declared_params=279; avail_flags=69; gated_tiles=160; kql_files=182; wb_queries=186`
+
 ## What version 6.4 added
 
 Version 6.4 fixes two web prefilters, extends four hunts, and adds T3-17. The canary touch idea and the gap analysis that named these fixes are credited in `THIRD_PARTY_NOTICES.md`. Counts in the automated checks below come from static verification on 2026-12-07.
@@ -150,7 +167,7 @@ Version 6.4 fixes two web prefilters, extends four hunts, and adds T3-17. The ca
 
 ## Size
 
-The workbook resource in the ARM template is **2144965 bytes**. Version 2 was held under 1 MB on the assumption that 1 MB was a hard limit. That assumption was checked again and does not hold as stated: Microsoft documents no size limit for a workbook; the Azure Resource Manager request limit is 4,194,304 bytes, which is what a save from the portal is subject to; the 1 MB figure is the per-resource limit of a template deployment, measured after compression. One public report describes a 1.2 MB workbook refused by a template deployment with "Request size is too large". Published Microsoft Sentinel workbooks exist at 1.6 to 1.8 MB of source. Version 3 therefore does not cut content for size, and the save is test plan step 2. The reference workbook measures 994,896 bytes on the same basis.
+The workbook resource in the ARM template is **2181676 bytes**. Version 2 was held under 1 MB on the assumption that 1 MB was a hard limit. That assumption was checked again and does not hold as stated: Microsoft documents no size limit for a workbook; the Azure Resource Manager request limit is 4,194,304 bytes, which is what a save from the portal is subject to; the 1 MB figure is the per-resource limit of a template deployment, measured after compression. One public report describes a 1.2 MB workbook refused by a template deployment with "Request size is too large". Published Microsoft Sentinel workbooks exist at 1.6 to 1.8 MB of source. Version 3 therefore does not cut content for size, and the save is test plan step 2. The reference workbook measures 994,896 bytes on the same basis.
 
 ## Automated checks (all passing)
 
@@ -158,7 +175,7 @@ The workbook resource in the ARM template is **2144965 bytes**. Version 2 was he
 |---|---|
 | Gallery JSON and ARM template parse | Pass |
 | ARM serializedData, when parsed, equals the gallery JSON | Pass |
-| Workbook resource definition under the 4 MB request limit with margin | Pass (2144965 bytes) |
+| Workbook resource definition under the 4 MB request limit with margin | Pass (2181676 bytes) |
 | Every column named by a severity rule exists in the final projection of its query | Pass (checked at build time) |
 | Item names unique (683 named items, the verifier walk) | Pass |
 | Every parameter reference in every query, parameter query, text item and resource scope is declared; no stray brace pairs (regular expression quantifiers and helper function bodies are recognized) | Pass |

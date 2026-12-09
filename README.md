@@ -1,6 +1,6 @@
 # Agent-driven intrusion hunting workbook for Microsoft Sentinel
 
-Version 6.4. A community hunting workbook for detecting and investigating compromise by automated, agent-driven offensive tooling such as ARTEX, CAIRN, etc. It follows the intrusion path across internet-facing applications, hosts, credentials, identity, Azure/AWS control planes, data access, persistence, and AI agents. It starts by showing what your workspace can and cannot see.
+Version 6.5. A community hunting workbook for detecting and investigating compromise by automated, agent-driven offensive tooling such as ARTEX, CAIRN, etc. It follows the intrusion path across internet-facing applications, hosts, credentials, identity, Azure/AWS control planes, data access, persistence, and AI agents. It starts by showing what your workspace can and cannot see.
 
 > **Disclaimer & status:** This is an independent, personal community project provided under the [MIT License](LICENSE) as-is, without warranty. It is **not** an official Microsoft product and does not represent Microsoft. Findings produced by this workbook are investigative leads until validated by an analyst. Initial import and query behavior have been tested in a live Sentinel environment alongside full static schema verification (see [`VALIDATION.md`](VALIDATION.md)); because optional tables and connectors vary by environment, run the quick checks in [`TEST_PLAN.md`](TEST_PLAN.md) in your own workspace.
 
@@ -24,7 +24,7 @@ Deploy once and query one or more Microsoft Sentinel / Log Analytics workspaces 
 | `docs/TILE_REFERENCE.md` | Full per-tile analyst guide across all tabs. |
 | `COVERAGE_MATRIX.md` | Every table and column queried, tabs, source, and confidence. |
 | `QUERY_INVENTORY.md` | Every query with ID, purpose, ATT&CK, tables, type, threshold, and allowlist support. |
-| `TEST_PLAN.md` | Import checks and four synthetic scenarios with the tiles that should react. |
+| `TEST_PLAN.md` | Import checks and six synthetic scenarios with the tiles that should react. |
 | `VALIDATION.md` | Static verification and build record: what was checked, what was not, and residual risks. |
 | `THIRD_PARTY_NOTICES.md` | Upstream attribution, public threat intelligence references, and third-party license notices. |
 | [`queries/`](queries/README.md) | Standalone query files organized by workbook tab with descriptive filenames (`<ID>_<title>.kql`), plus the four hidden parameter queries (`PARAM-*.kql`). |
@@ -414,6 +414,7 @@ This workbook builds on public threat intelligence, open-source detection packs,
 - **[MalwareMustDie (`@unixfreaxjp`) — `MMD-072-2026`](https://blog.malwaremustdie.org/)** (DRL 1.1 / TLP:CLEAR): ARTEX detection signature pack, behavioral rules (B1–B8), Sigma/KQL concepts, and tiered public indicator guidance.
 - **[Jeffrey Appel (`jeffreyappel.nl`)](https://jeffreyappel.nl/)**: *"ARTEX: Old Attacks at Machine Speed, and how Microsoft Defender keeps up"* — Defender/Sentinel hunting ideas, alert watchlists, and high-privilege app permission review.
 - **[Transilience AI, transilience-mdr-rainer](https://github.com/transilienceai/transilience-mdr-rainer)** (MIT License). Canary and decoy touch concept, and the gap-analysis refinements in version 6.4.
+- **Renzon Cruz, `agenticir.si`, report `AIR-DS-2026-001` Part 1.** Coverage gap analysis used for the version 6.5 detections. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 - **Community playbooks & blogs:** `pjcampbe11` detection playbook and `sudorem.dev`.
 - **Public threat intelligence & advisories:** Microsoft Threat Intelligence, Microsoft Defender XDR / Sentinel public hunting queries, Google Threat Intelligence Group & Mandiant, Elastic Security Labs, Datadog Security Labs, CrowdStrike, Wiz, Huntress, Phoenix Security, AhnLab ASEC, Arkose Labs, Harness, Cloud Security Alliance, CERT-EU, CERT-In, and FBI FLASH.
 
@@ -422,6 +423,14 @@ This workbook builds on public threat intelligence, open-source detection packs,
 Released under the [MIT License](LICENSE). See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for upstream license notices (including ThreatDefence MIT, Transilience AI MIT and MalwareMustDie DRL 1.1 attribution).
 
 ## What changed
+
+### 2026-12-09 (v6.5)
+* T3-18 lists certificate requests, issuances and denials on events 4886, 4887 and 4888 when the subject or attributes do not name the requester, or when one requester repeats issuances or denials. Event 4769, used by T3-14, and events 4886 to 4888 are outside the Sentinel Common Security Events set.
+* FP-26 keeps Application Gateway firewall detection-mode matches that the backend still answered 2xx.
+* T2-19 lists internal sources that contact several targets or administrative ports in virtual network flows within 10 minutes, or that generate denied outbound flow bursts.
+* DNSQueryLogs is an additional DNS source on the data and AI agent tiles that already read DNS.
+* T4-20 also lists risky users and user risk detections. Suspect accounts are matched against the user principal name.
+* Telemetry readiness and the visibility-gap tab include firewall logs, DNS query logs, virtual network flow analytics, user risk tables, provisioning logs, and domain controller identity logs.
 
 ### 2026-12-07 (v6.4)
 * FP-12 matches an unsigned token marker with indexof, because has misses that marker inside a base64 token. The notvalidb64 marker matches on any route. Code and state checks stay on sign-in callback routes.

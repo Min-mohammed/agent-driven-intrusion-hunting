@@ -1,6 +1,6 @@
 # Standalone Queries
 
-All 176 workbook queries plus the 4 hidden parameter queries, organized by workbook tab with descriptive filenames. Version 6.4 adds T3-17. FP-12 matches unsigned tokens with indexof and treats notvalidb64 on any route. FP-09 classifies specific tool markers before the second-signal list. FP-07 counts the ffuf product string as a scanner. T11-05, T11-07 and T10-13 titles below match the updated hunt headers.
+All 179 workbook queries plus the 4 hidden parameter queries, organized by workbook tab with descriptive filenames. Version 6.5 adds T3-18, FP-26 and T2-19, adds DNSQueryLogs to the DNS tiles, and extends T4-20 to user risk. Version 6.4 adds T3-17. FP-12 matches unsigned tokens with indexof and treats notvalidb64 on any route. FP-09 classifies specific tool markers before the second-signal list. FP-07 counts the ffuf product string as a scanner. T11-05, T11-07 and T10-13 titles below match the updated hunt headers.
 
 ## Folders
 
@@ -8,9 +8,9 @@ All 176 workbook queries plus the 4 hidden parameter queries, organized by workb
 |---|---|---|
 | [`00-start/`](00-start) | Start | 10 |
 | [`01-overview/`](01-overview) | Overview | 2 |
-| [`02-web/`](02-web) | Web | 27 |
-| [`03-hosts/`](03-hosts) | Hosts | 19 |
-| [`04-credentials/`](04-credentials) | Credentials | 18 |
+| [`02-web/`](02-web) | Web | 28 |
+| [`03-hosts/`](03-hosts) | Hosts | 20 |
+| [`04-credentials/`](04-credentials) | Credentials | 19 |
 | [`05-identity/`](05-identity) | Identity | 26 |
 | [`06-azure/`](06-azure) | Azure | 19 |
 | [`07-aws/`](07-aws) | AWS | 7 |
@@ -75,6 +75,7 @@ All 176 workbook queries plus the 4 hidden parameter queries, organized by workb
 | FP-23 | [`FP-23_one-web-host-probed-through-many-rotating-source-addresses-with.kql`](02-web/FP-23_one-web-host-probed-through-many-rotating-source-addresses-with.kql) | One web host probed through many rotating source addresses with few requests each | Fingerprint | T1090.003, T1595, T1190 |
 | FP-24 | [`FP-24_metronomic-fixed-rate-web-traffic-matching-a-paced-egress-govern.kql`](02-web/FP-24_metronomic-fixed-rate-web-traffic-matching-a-paced-egress-govern.kql) | Metronomic fixed-rate web traffic matching a paced egress governor | Fingerprint | T1595, T1029 |
 | FP-25 | [`FP-25_duplicate-simultaneous-page-fetches-same-non-static-page-request.kql`](02-web/FP-25_duplicate-simultaneous-page-fetches-same-non-static-page-request.kql) | Duplicate simultaneous page fetches: same non-static page requested twice within two seconds | Fingerprint | T1595, T1594 |
+| FP-26 | [`FP-26_waf-detection-mode-matches-answered-2xx-by-backend.kql`](02-web/FP-26_waf-detection-mode-matches-answered-2xx-by-backend.kql) | WAF detection-mode rule matches answered 2xx by the backend | Fingerprint | T1190, T1595.002 |
 
 ## Hosts (`03-hosts/`)
 
@@ -99,6 +100,7 @@ All 176 workbook queries plus the 4 hidden parameter queries, organized by workb
 | T2-16 | [`T2-16_host-opening-an-outbound-connection-to-an-external-address-that.kql`](03-hosts/T2-16_host-opening-an-outbound-connection-to-an-external-address-that.kql) | Host opening an outbound connection to an external address that recently probed web applications | Fingerprint | T1071, T1190, T1059 |
 | T2-17 | [`T2-17_container-host-escape-exposed-container-apis-direct-multi-resolv.kql`](03-hosts/T2-17_container-host-escape-exposed-container-apis-direct-multi-resolv.kql) | Container host escape, exposed container APIs, direct multi-resolver DNS fan-out and automated shell control sequences | Fingerprint | T1611, T1059, T1046, T1071.004 |
 | T2-18 | [`T2-18_python-startup-hook-pth-writes-and-commands-pairing-cloud-creden.kql`](03-hosts/T2-18_python-startup-hook-pth-writes-and-commands-pairing-cloud-creden.kql) | Python startup-hook (.pth) writes and commands pairing cloud credentials with token endpoints | Fingerprint | T1195.002, T1552.001, T1546 |
+| T2-19 | [`T2-19_east-west-tier-0-port-sweeps-and-denied-egress-in-vnet-flows.kql`](03-hosts/T2-19_east-west-tier-0-port-sweeps-and-denied-egress-in-vnet-flows.kql) | East-west tier-0 port sweeps and denied egress bursts in VNet flow analytics | Fingerprint | T1046, T1021, T1041 |
 
 ## Credentials (`04-credentials/`)
 
@@ -122,6 +124,7 @@ All 176 workbook queries plus the 4 hidden parameter queries, organized by workb
 | T3-15 | [`T3-15_ad-fs-key-material-access.kql`](04-credentials/T3-15_ad-fs-key-material-access.kql) | AD FS key material access | Fingerprint | T1552.004, T1606.002, T1003 |
 | T3-16 | [`T3-16_commands-that-read-several-kinds-of-credential-and-secret-files.kql`](04-credentials/T3-16_commands-that-read-several-kinds-of-credential-and-secret-files.kql) | Commands that read several kinds of credential and secret files within 10 minutes | Fingerprint | T1552.001, T1552.004 |
 | T3-17 | [`T3-17_touches-of-decoy-secrets-accounts-objects-and-resources.kql`](04-credentials/T3-17_touches-of-decoy-secrets-accounts-objects-and-resources.kql) | Touches of decoy secrets, accounts, objects and resources | IOC-driven | T1552, T1078, T1530 |
+| T3-18 | [`T3-18_ad-cs-certificate-issued-in-another-accounts-name.kql`](04-credentials/T3-18_ad-cs-certificate-issued-in-another-accounts-name.kql) | AD CS certificate requests and issuance naming another account | Fingerprint | T1649 |
 
 ## Identity (`05-identity/`)
 
@@ -147,7 +150,7 @@ All 176 workbook queries plus the 4 hidden parameter queries, organized by workb
 | T4-17 | [`T4-17_credential-added-to-an-application-and-then-used.kql`](05-identity/T4-17_credential-added-to-an-application-and-then-used.kql) | Credential added to an application and then used | Fingerprint | T1098.001, T1078.004 |
 | T4-18 | [`T4-18_password-spray-spread-across-many-source-addresses.kql`](05-identity/T4-18_password-spray-spread-across-many-source-addresses.kql) | Password spray spread across many source addresses | Fingerprint | T1110.003 |
 | T4-19 | [`T4-19_same-identity-changes-application-credentials-and-assigns-roles.kql`](05-identity/T4-19_same-identity-changes-application-credentials-and-assigns-roles.kql) | Same identity changes application credentials and assigns roles or app permissions within minutes | Fingerprint | T1098.003, T1098.001 |
-| T4-20 | [`T4-20_workload-identity-risk-risky-service-principals-and-risk-detecti.kql`](05-identity/T4-20_workload-identity-risk-risky-service-principals-and-risk-detecti.kql) | Workload identity risk: risky service principals and risk detections (Microsoft Entra ID Protection) | Fingerprint | T1078.004, T1552.001 |
+| T4-20 | [`T4-20_workload-identity-risk-risky-service-principals-and-risk-detecti.kql`](05-identity/T4-20_workload-identity-risk-risky-service-principals-and-risk-detecti.kql) | Workload and user identity risk: risky principals, users and risk detections (Microsoft Entra ID Protection) | Fingerprint | T1078.004, T1552.001 |
 | T4-21 | [`T4-21_user-sign-ins-that-carry-identity-protection-detections-by-sourc.kql`](05-identity/T4-21_user-sign-ins-that-carry-identity-protection-detections-by-sourc.kql) | User sign-ins that carry identity protection detections, by source address | Fingerprint | T1078.004, T1110.003 |
 | T4-22 | [`T4-22_failed-sign-ins-from-one-user-agent-across-many-accounts-where-t.kql`](05-identity/T4-22_failed-sign-ins-from-one-user-agent-across-many-accounts-where-t.kql) | Failed sign-ins from one user agent across many accounts, where that user agent never had a successful sign-in before the hunt window | Fingerprint | T1110.003 |
 | T4-23 | [`T4-23_microsoft-graph-requests-by-an-application-with-a-scripted-clien.kql`](05-identity/T4-23_microsoft-graph-requests-by-an-application-with-a-scripted-clien.kql) | Microsoft Graph requests by an application with a scripted client string: many requests or many refusals in an hour | Fingerprint | T1087.004, T1069.003, T1526 |
