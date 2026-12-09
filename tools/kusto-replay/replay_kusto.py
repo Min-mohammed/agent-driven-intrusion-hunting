@@ -46,6 +46,8 @@ COLUMN_TYPE_OVERRIDES: dict[str, str] = {
     "EndTime": "datetime",
     "CreatedAt": "datetime",
     "CreatedDateTime": "datetime",
+    "InitiatingProcessCreationTime": "datetime",
+    "InitiatingProcessParentCreationTime": "datetime",
     "_DTTimestamp": "datetime",
     "EventID": "int",
     "HttpStatus": "int",
@@ -273,13 +275,46 @@ SAFE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SAFE_TABLE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 
 
+def get_existing_table_schema(client: KustoClient, table_name: str) -> dict[str, str]:
+    try:
+        res = client.mgmt(f".show table {table_name} cslschema")
+        rows = res.get("Tables", [{}])[0].get("Rows", [])
+        if not rows or not rows[0][1]:
+            return {}
+        out: dict[str, str] = {}
+        for part in str(rows[0][1]).split(","):
+            part = part.strip()
+            if ":" in part:
+                c, t = part.split(":", 1)
+                out[c.strip().strip("'[]")] = t.strip()
+        return out
+    except Exception:
+        return {}
+
+
+def get_table_row_counts(client: KustoClient) -> dict[str, int]:
+    res = client.mgmt(".show tables details | project TableName, TotalRowCount")
+    rows = res.get("Tables", [{}])[0].get("Rows", [])
+    return {str(r[0]): int(r[1] or 0) for r in rows}
+
+
 def create_all_stub_tables(client: KustoClient, schemas: dict[str, dict[str, str]]) -> None:
     for tbl, cols in sorted(schemas.items()):
         if not SAFE_TABLE_RE.match(tbl):
             raise ValueError(f"Unsafe table identifier: {tbl!r}")
-        safe_cols = [(c, t) for c, t in sorted(cols.items()) if SAFE_IDENT_RE.match(c)]
-        col_defs = ", ".join(f"{c}:{t}" for c, t in safe_cols)
+        existing = get_existing_table_schema(client, tbl)
+        merged = dict(existing)
+        for c, t in cols.items():
+            if SAFE_IDENT_RE.match(c) and c not in merged:
+                merged[c] = t
+        col_defs = ", ".join(f"{c}:{t}" for c, t in sorted(merged.items()))
         client.mgmt(f".create-merge table {tbl} ({col_defs})")
+
+
+def clear_all_tables(client: KustoClient, schemas: dict[str, dict[str, str]]) -> None:
+    for tbl in sorted(schemas.keys()):
+        if SAFE_TABLE_RE.match(tbl):
+            client.mgmt(f".clear table {tbl} data")
 
 
 def ingest_jsonl_file(
@@ -290,48 +325,107 @@ def ingest_jsonl_file(
     staging_dir: pathlib.Path,
     container_staging: str = "/kustodata/staging",
     clear_first: bool = True,
+    chunk_rows: int = 50000,
 ) -> int:
     if not SAFE_TABLE_RE.match(table_name):
         raise ValueError(f"Unsafe table identifier: {table_name!r}")
     staging_dir.mkdir(parents=True, exist_ok=True)
-    staged_file = staging_dir / f"{table_name}.jsonl"
 
     opener = gzip.open if src_path.suffix == ".gz" else open
-    inferred: dict[str, str] = {k: v for k, v in base_schema.items() if SAFE_IDENT_RE.match(k)}
+    existing = get_existing_table_schema(client, table_name)
+    inferred: dict[str, str] = dict(existing)
+    for k, v in base_schema.items():
+        if SAFE_IDENT_RE.match(k) and k not in inferred:
+            inferred[k] = v
     inferred.setdefault("TimeGenerated", "datetime")
 
-    row_count = 0
-    with opener(src_path, "rt", encoding="utf-8", errors="replace") as fin, open(staged_file, "wt", encoding="utf-8") as fout:
+    # Pass 1: inspect first 200 rows for schema inference and whether Timestamp->TimeGenerated mapping is needed.
+    needs_ts_map = False
+    sample_count = 0
+    with opener(src_path, "rt", encoding="utf-8", errors="replace") as fin:
         for raw_line in fin:
             line = raw_line.strip()
             if not line:
                 continue
-            obj = json.loads(line)
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
             if "TimeGenerated" not in obj and "Timestamp" in obj:
-                obj["TimeGenerated"] = obj["Timestamp"]
-            if row_count < 200:
-                for k, v in obj.items():
-                    if k not in inferred and v is not None and SAFE_IDENT_RE.match(k):
-                        inferred[k] = infer_col_type(table_name, k, v)
-            fout.write(json.dumps(obj, separators=(",", ":")) + "\n")
-            row_count += 1
+                needs_ts_map = True
+            for k, v in obj.items():
+                if k not in inferred and v is not None and SAFE_IDENT_RE.match(k):
+                    inferred[k] = infer_col_type(table_name, k, v)
+            sample_count += 1
+            if sample_count >= 200:
+                break
 
     col_defs = ", ".join(f"{c}:{t}" for c, t in sorted(inferred.items()))
     client.mgmt(f".create-merge table {table_name} ({col_defs})")
     if clear_first:
         client.mgmt(f".clear table {table_name} data")
-    if row_count > 0:
-        client.mgmt(f".ingest into table {table_name} ('{container_staging}/{table_name}.jsonl') with (format='json')", timeout=600)
-    try:
-        staged_file.unlink()
-    except OSError:
-        pass
-    return row_count
+    if sample_count == 0:
+        return 0
+
+    # Pass 2: stream into bounded .jsonl.gz chunks and ingest each chunk cleanly.
+    total_rows = 0
+    chunk_idx = 0
+    buf: list[str] = []
+
+    def flush_chunk(lines: list[str], idx: int) -> None:
+        chunk_name = f"{table_name}.part{idx:04d}.jsonl.gz"
+        chunk_path = staging_dir / chunk_name
+        try:
+            with gzip.open(chunk_path, "wt", encoding="utf-8", compresslevel=1) as fout:
+                fout.write("\n".join(lines) + "\n")
+            client.mgmt(
+                f".ingest into table {table_name} ('{container_staging}/{chunk_name}') with (format='json')",
+                timeout=300,
+            )
+        finally:
+            try:
+                chunk_path.unlink()
+            except OSError:
+                pass
+
+    with opener(src_path, "rt", encoding="utf-8", errors="replace") as fin:
+        for raw_line in fin:
+            line = raw_line.strip()
+            if not line:
+                continue
+            if needs_ts_map:
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if "TimeGenerated" not in obj and "Timestamp" in obj:
+                    obj["TimeGenerated"] = obj["Timestamp"]
+                line = json.dumps(obj, separators=(",", ":"))
+            buf.append(line)
+            total_rows += 1
+            if len(buf) >= chunk_rows:
+                flush_chunk(buf, chunk_idx)
+                buf.clear()
+                chunk_idx += 1
+
+    if buf:
+        flush_chunk(buf, chunk_idx)
+        buf.clear()
+
+    return total_rows
 
 
-def load_dataset_dir(client: KustoClient, data_dir: pathlib.Path, schemas: dict[str, dict[str, str]], staging_dir: pathlib.Path) -> dict[str, int]:
-    """Ingest all table JSONL(.gz) files from Azure Logs/law-mizan-soc and defender-xdr/hunting."""
+def load_dataset_dir(
+    client: KustoClient,
+    data_dir: pathlib.Path,
+    schemas: dict[str, dict[str, str]],
+    staging_dir: pathlib.Path,
+    all_tables: bool = False,
+    resume: bool = False,
+) -> dict[str, int]:
+    """Ingest table JSONL(.gz) files from Azure Logs/law-mizan-soc and defender-xdr/hunting."""
     counts: dict[str, int] = {}
+    existing_counts = get_table_row_counts(client) if resume else {}
     search_dirs = [
         data_dir / "law-mizan-soc",
         data_dir / "defender-xdr" / "hunting",
@@ -346,12 +440,19 @@ def load_dataset_dir(client: KustoClient, data_dir: pathlib.Path, schemas: dict[
             if not (f.name.endswith(".jsonl.gz") or f.name.endswith(".jsonl")):
                 continue
             tbl = f.name[:-9] if f.name.endswith(".jsonl.gz") else f.name[:-6]
-            if not re.match(r"^[A-Za-z][A-Za-z0-9_]*$", tbl):
+            if not SAFE_TABLE_RE.match(tbl):
+                continue
+            if not all_tables and tbl not in schemas:
+                print(f"  skip   {tbl:38s} (not queried by workbook)", flush=True)
+                continue
+            if resume and existing_counts.get(tbl, 0) > 10:
+                print(f"  keep   {tbl:38s} rows={existing_counts[tbl]:>9d}  (already loaded)", flush=True)
+                counts[tbl] = existing_counts[tbl]
                 continue
             t0 = time.time()
             n = ingest_jsonl_file(client, f, tbl, schemas.get(tbl, {}), staging_dir, clear_first=(tbl not in counts))
             counts[tbl] = counts.get(tbl, 0) + n
-            print(f"  loaded {tbl:38s} rows={n:>9d}  ({time.time() - t0:.1f}s)")
+            print(f"  loaded {tbl:38s} rows={n:>9d}  ({time.time() - t0:.1f}s)", flush=True)
     return counts
 
 
@@ -561,6 +662,8 @@ def main() -> int:
     ap.add_argument("--db", default=DEFAULT_DB)
     ap.add_argument("--staging", type=pathlib.Path, default=DEFAULT_STAGING)
     ap.add_argument("--data-dir", type=pathlib.Path, default=None, help="Path to AIR-DS-2026-001/Azure Logs directory")
+    ap.add_argument("--all-tables", action="store_true", help="Also load non-workbook tables from --data-dir")
+    ap.add_argument("--resume", action="store_true", help="Keep already-loaded tables (>10 rows) instead of clearing all tables")
     ap.add_argument("--smoke", action="store_true", help="Seed synthetic test rows and verify workbook detections")
     ap.add_argument("--run-workbook", action="store_true", help="Run all Logs .kql queries in the workbook")
     ap.add_argument("--start", default="2026-12-06T18:30:00Z")
@@ -572,15 +675,20 @@ def main() -> int:
 
     client = KustoClient(args.endpoint, args.db)
     schemas = parse_coverage_matrix(args.repo)
-    print(f"Creating/merging {len(schemas)} Sentinel stub tables in {args.db}...")
+    print(f"Creating/merging {len(schemas)} Sentinel stub tables in {args.db}...", flush=True)
     create_all_stub_tables(client, schemas)
 
     if args.data_dir:
-        print(f"Ingesting JSONL(.gz) tables from {args.data_dir}...")
-        load_dataset_dir(client, args.data_dir, schemas, args.staging)
+        if not args.resume:
+            print("Clearing existing table data before dataset load...", flush=True)
+            clear_all_tables(client, schemas)
+        print(f"Ingesting JSONL(.gz) tables from {args.data_dir}...", flush=True)
+        load_dataset_dir(client, args.data_dir, schemas, args.staging, all_tables=args.all_tables, resume=args.resume)
 
     if args.smoke:
-        print("Seeding synthetic smoke dataset...")
+        print("Clearing existing table data before smoke seed...", flush=True)
+        clear_all_tables(client, schemas)
+        print("Seeding synthetic smoke dataset...", flush=True)
         seed_smoke_data(client, schemas, args.staging)
 
     if args.run_workbook or args.smoke:
