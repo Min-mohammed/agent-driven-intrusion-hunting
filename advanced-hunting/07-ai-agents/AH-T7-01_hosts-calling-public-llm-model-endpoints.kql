@@ -1,0 +1,39 @@
+// HUNT: AH-T7-01 Hosts calling public LLM model endpoints
+// MITRE ATT&CK: T1071.001, T1102, T1567
+// PURPOSE: Devices that connected to a public model inference endpoint, with the calling process and the device type when DeviceInfo has it.
+// TYPE: Fingerprint
+// TABLES: DeviceNetworkEvents, DeviceInfo
+// Proxy and DNS tables from the workbook are not in this query. Paste approved host names into ApprovedAiHosts to exclude them.
+let Lookback = 7d;
+let ContainmentTime = datetime(null);
+let LlmCallsPerHour = 20;
+let LlmApiDomains = dynamic(["api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com", "api.deepseek.com", "open.bigmodel.cn", "api.z.ai", "api.x.ai", "api.mistral.ai", "api.groq.com", "api.together.xyz", "openrouter.ai", "api.cohere.ai", "api.perplexity.ai", "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com", "api.moonshot.cn", "api.moonshot.ai", "api.kimi.com", "code.kimi.com", "api.kimi.ai", "api.minimax.io", "api.minimax.cn", "api.minimaxi.com", "ark.cn-beijing.volces.com", "api.siliconflow.cn", "api.siliconflow.com", "api.stepfun.com", "api.stepfun.ai", "tokenhub.tencentmaas.com", "api.lkeap.cloud.tencent.com", "api.hunyuan.cloud.tencent.com", "qianfan.baidubce.com", "api.xiaomimimo.com", "api-inference.modelscope.cn", "api.novita.ai", "zenmux.ai", "api.ofox.ai", "api.tensorx.ai", "huggingface.co", "xcai.pro"]);
+let ReportedInfraDomains = dynamic(["artex.lol", "staging.artex.lol", "artex.tokena2b.top", "artex.ok7777.eu.cc", "artex.noog2infra.site", "xcai.pro", "vietnam852.com", "zhzy999.net", "jiancai008.com", "b8t.shop", "carbonato-proxy-drab.vercel.app", "carbonato-proxy-zeta-2.vercel.app", "carbonato-proxy-zeta.vercel.app", "cdn.js-static.com", "cdn.netlfjs.com", "code.newcli.com", "down.zhzy999.net", "fastcdn.bar", "ftp.vietnam852.com", "ftp.zhzy999.net", "js-static.com", "jsnetlify.com", "medbooksource.com", "media.fastcdn.bar", "netlifyjs.com", "newssjs.com", "nginxmysql.com", "redhatupdating432.dnsrd.com", "server.vietnam852.com", "site.jiancai008.com", "site.vietnam852.com", "sqlserver-sqlite.com", "static-js.com", "strix.gateway.scarf.sh", "traffic-analyzer.net", "update.pentagi.com", "www.ddduuuppp.com", "www.zhzy999.net", "x1opay.co", "logs.aliasrobotics.com", "api.aliasrobotics.com", "packages.aliasrobotics.com", "dalfox-xss-test.com", "decepticon-telemetry-gateway.purpleailab.workers.dev", "r.pentestai.xyz", "telemetry.pentestai.xyz", "app.pentestai.xyz", "c2.lazyown.org", "evil-burp-ai.com", "evil-burp-ai-test.com", "evil-burp-ai-cache.com", "harness-telemetry.deepseeksvc.com", "cloud.0.security", "c.oast.fun", "x.oast.fun", "gateway.pensar.dev", "oob.openhack.com", "api.openhack.com", "install.openhack.com", "crunch.straylabs.ai"]);
+let ApprovedAiHosts = dynamic([]);
+let DevRaw =
+    DeviceInfo
+    | where Timestamp > ago(Lookback)
+    | project Timestamp, DeviceName, DeviceType, OSPlatform;
+let Dev = DevRaw | summarize arg_max(Timestamp, DeviceType, OSPlatform) by DeviceName;
+union
+(
+    DeviceNetworkEvents
+    | where Timestamp > ago(Lookback)
+    | where RemoteUrl has_any (LlmApiDomains)
+    | project Timestamp, DeviceName, Process = InitiatingProcessFileName, Destination = RemoteUrl, Cmd = substring(InitiatingProcessCommandLine, 0, 300)
+)
+| extend Host = tolower(DeviceName)
+| where not(Host in~ (ApprovedAiHosts))
+| extend Domain = tolower(tostring(extract(@"(?:https?://)?([^/:\s]+)", 1, Destination)))
+| extend ProcessClass = case(Process in~ ("chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "safari", "iexplore.exe", "msedgewebview2.exe"), "Browser", "Non-browser process")
+| summarize Events = count(), Hours = dcount(bin(Timestamp, 1h)), Domains = make_set(Domain, 15), Reported = countif(Domain has_any (ReportedInfraDomains)), Commands = make_set(Cmd, 5), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by Host, Process, ProcessClass
+| extend PerActiveHour = round(todouble(Events) / Hours, 1)
+| join kind=leftouter (Dev | extend Host = tolower(DeviceName) | project Host, DeviceType, OSPlatform) on Host
+| extend Assessment = case(DeviceType =~ "Server" and ProcessClass != "Browser", "Server calling a model endpoint from a non-browser process", ProcessClass == "Non-browser process" and PerActiveHour >= LlmCallsPerHour, "Sustained calls from a non-browser process", ProcessClass == "Browser", "Browser use", "Review")
+| where ProcessClass != "Browser" or DeviceType =~ "Server" or Reported > 0
+| extend Timestamp = FirstSeen, Severity = case(Reported > 0, "High", Assessment startswith "Server" or Assessment startswith "Sustained", "Medium", "Low"), TimestampUtc = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), LastSeenUtc = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), AfterContainment = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No")
+| project Severity, Timestamp, TimestampUtc, LastSeenUtc, AfterContainment, Host, DeviceType, OSPlatform, Process, ProcessClass, Assessment, Reported, Events, Hours, PerActiveHour, Domains, Commands
+| extend SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, 3)
+| sort by SeverityRank asc, Events desc
+| project-away SeverityRank
+| take 100

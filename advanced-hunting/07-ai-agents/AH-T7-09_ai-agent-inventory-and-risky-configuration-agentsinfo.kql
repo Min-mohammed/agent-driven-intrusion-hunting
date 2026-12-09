@@ -1,0 +1,32 @@
+// HUNT: AH-T7-09 AI agent inventory and risky configuration
+// MITRE ATT&CK: T1078.004, T1098
+// PURPOSE: Latest AgentsInfo row per agent, using the December 2026 columns, with owner, sharing, MCP, tool-authentication, and high-privilege permission concerns.
+// TYPE: Posture
+// TABLES: AgentsInfo
+// AgentsInfo is empty unless the tenant agent inventory connector is present. AgentName and EntraAgentId are the December 2026 column names.
+let Lookback = 30d;
+let DirectoryWritePermissions = dynamic(["rolemanagement.readwrite.directory", "approleassignment.readwrite.all", "application.readwrite.all", "directory.readwrite.all"]);
+let ConsentRiskScopes = dynamic(["directory.readwrite.all", "application.readwrite.all", "approleassignment.readwrite.all", "rolemanagement.readwrite.directory", "mail.readwrite", "mail.read", "files.readwrite.all", "sites.readwrite.all", "full_access_as_app"]);
+let PrivScopes = array_concat(DirectoryWritePermissions, ConsentRiskScopes);
+let AgentRows =
+    AgentsInfo
+    | where Timestamp > ago(Lookback)
+    | project Timestamp, AgentId, AgentName, Platform, AgentDescription, Version, SourceAgentId, EntraAgentId, EntraBlueprintId, ToolsAuthenticationType, Permissions, PublishedStatus, LifecycleStatus, Availability, CreatedDateTime, LastPublishedDateTime, LastUpdatedDateTime, Owners, SharedWith, InstanceCount, Instructions, Model, Channels, Capabilities, DeclaredDataSources, DeclaredTools, McpServers, Skills, ConnectedAgents, Memory, Triggers, Guardrails, Endpoints, ObservabilityId;
+AgentRows
+| summarize arg_max(Timestamp, AgentName, Platform, AgentDescription, Version, SourceAgentId, EntraAgentId, EntraBlueprintId, ToolsAuthenticationType, Permissions, PublishedStatus, LifecycleStatus, Availability, CreatedDateTime, LastPublishedDateTime, LastUpdatedDateTime, Owners, SharedWith, InstanceCount, Instructions, Model, Channels, Capabilities, DeclaredDataSources, DeclaredTools, McpServers, Skills, ConnectedAgents, Memory, Triggers, Guardrails, Endpoints, ObservabilityId) by AgentId
+| extend OwnerCount = iff(isnull(Owners) or array_length(Owners) == 0, 0, array_length(Owners))
+| extend SharedCount = iff(isnull(SharedWith) or array_length(SharedWith) == 0, 0, array_length(SharedWith))
+| extend McpCount = iff(isnull(McpServers) or array_length(McpServers) == 0, 0, array_length(McpServers))
+| extend ToolCount = iff(isnull(DeclaredTools) or array_length(DeclaredTools) == 0, 0, array_length(DeclaredTools))
+| extend PermText = tolower(tostring(Permissions))
+| extend Held = set_intersect(coalesce(extract_all(@"([a-z0-9_]+(?:\.[a-z0-9_]+)+)", PermText), dynamic([])), PrivScopes)
+| extend AuthText = tostring(ToolsAuthenticationType)
+| extend ConcernList = set_difference(pack_array(iff(OwnerCount == 0, "No owner", ""), iff(McpCount > 0, "MCP servers configured", ""), iff(AuthText has_any ("None", "NoAuth", "Anonymous"), "Tool without authentication", ""), iff(SharedCount > 0, "Shared with other principals", ""), iff(array_length(Held) > 0, "High-privilege permission", "")), pack_array(""))
+| extend ConcernCount = array_length(ConcernList)
+| extend Severity = case(ConcernCount >= 3 or array_length(Held) > 0, "High", ConcernCount >= 1, "Medium", "Low")
+| extend TimestampUtc = format_datetime(Timestamp, "yyyy-MM-dd HH:mm:ss"), CreatedUtc = format_datetime(CreatedDateTime, "yyyy-MM-dd HH:mm:ss"), LastUpdatedUtc = format_datetime(LastUpdatedDateTime, "yyyy-MM-dd HH:mm:ss")
+| project Severity, Timestamp, TimestampUtc, AgentName, Platform, AgentId, EntraAgentId, EntraBlueprintId, PublishedStatus, LifecycleStatus, Availability, Model, Version, ConcernCount, Concerns = strcat_array(ConcernList, "; "), OwnerCount, SharedCount, ToolCount, McpCount, InstanceCount, Held, CreatedUtc, LastUpdatedUtc, McpServers, Instructions = substring(Instructions, 0, 240), Guardrails, Skills, Triggers
+| extend SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, 3)
+| sort by SeverityRank asc, ConcernCount desc, McpCount desc
+| project-away SeverityRank
+| take 200

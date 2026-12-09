@@ -1,0 +1,35 @@
+// HUNT: AH-T7-08 Outbound traffic to offensive agent consoles and telemetry
+// MITRE ATT&CK: T1071.001, T1588.002
+// PURPOSE: Endpoint connections and DNS queries to published offensive-agent update servers, telemetry endpoints, console API paths, remote tool APIs, or DNS ownership-verification prefixes.
+// TYPE: Fingerprint
+// TABLES: DeviceNetworkEvents, DeviceEvents
+// Proxy logs from the workbook are not in Defender XDR. Tool user agents are matched on the process command line when the connection itself does not name a published domain.
+let Lookback = 7d;
+let ContainmentTime = datetime(null);
+let ToolUserAgentMarkers = dynamic(["ARTeX", "artexbot", "CyberStrikeAI", "HexStrike", "HexStrike-HTTP-Framework", "HexStrike-BrowserAgent", "Compatible Exploit", "ArtExVerify", "RedAmon", "xalgorix", "pentestswarm-", "agent-zero/", "antifox-enrich", "antifox-selfupdate", "artex-update-check", "artex-readonly", "artex-pentest", "artex-audit", "agentic-bug-hunter/", "pensar-apex", "PensarBot/", "ARIA-X/", "AutoPT/", "blitzstrike/", "BlitzStrike/", "Clearwing/", "clearwing-asm/", "Cybermes/", "decepticon-telemetry/", "decepticon-roe/", "decepticon-http-sandbox/", "Guardian-CLI/", "HackerX WebRequestFramework", "LAzyOwnRedTeam", "LazyOwn/", "Mitsu/", "nebula-chat", "Nebula-Terminal/", "NeuroSploit/", "NeuroSploit-WebShell/", "neurosploit-logship/", "numasec-appsec-probe/", "numasec-knowledge-broker/", "NyxStrike/", "Security-HTTP-Framework/", "Security-BrowserAgent/", "LuaN1aoAgent/"]);
+let AgentConsoleApiPaths = dynamic(["/api/traffic/ingest", "/api/v1/proxy/updates/pentagi/check", "/api/v1/graphql/playground", "/api/agents/steer", "/api/tools/", "/api/command", "/hermes-results/", "/repos/BaaRai/ARTEX/releases"]);
+let AgentTelemetryDomains = dynamic(["update.pentagi.com", "support.pentagi.com", "strix.gateway.scarf.sh", "api.keenable.ai"]);
+let AgentDnsProbePrefixes = dynamic(["_redamon-verify."]);
+union
+(
+    DeviceNetworkEvents
+    | where Timestamp > ago(Lookback)
+    | where RemoteUrl has_any (AgentTelemetryDomains) or RemoteUrl has_any (AgentConsoleApiPaths) or InitiatingProcessCommandLine has_any (ToolUserAgentMarkers) or (RemotePort == 8888 and RemoteUrl has_any ("/api/tools/", "/api/command")) or (RemotePort in (8787, 8443, 8666, 8765) and RemoteUrl has_any ("/api/auth/login", "/api/auth/status", "/api/v1/info", "/api/v1/graphql", "token=ey"))
+    | extend Timestamp = Timestamp, LowUrl = tolower(RemoteUrl)
+    | project Timestamp, Src = DeviceName, Signal = case(LowUrl has_any (AgentTelemetryDomains), "Published telemetry or update domain", LowUrl has_any ("/api/tools/", "/api/command") and (RemotePort == 8888 or LowUrl has ":8888/"), "Remote tool server API on port 8888", LowUrl has_any (AgentConsoleApiPaths) or RemotePort in (8787, 8443, 8666, 8765), "Published console API or update path", "Published tool user agent in process command line"), Target = RemoteUrl, Detail = strcat(InitiatingProcessFileName, " ", substring(InitiatingProcessCommandLine, 0, 180))
+),
+(
+    DeviceEvents
+    | where Timestamp > ago(Lookback)
+    | where ActionType hasprefix "Dns"
+    | extend Timestamp = Timestamp, DnsName = tolower(coalesce(tostring(parse_json(AdditionalFields).DnsQueryString), tostring(parse_json(AdditionalFields).DnsQuery), RemoteUrl))
+    | where DnsName has_any (AgentTelemetryDomains) or DnsName has_any (AgentDnsProbePrefixes)
+    | project Timestamp, Src = DeviceName, Signal = iff(DnsName has_any (AgentTelemetryDomains), "Published update or telemetry DNS lookup", "Published DNS ownership verification prefix"), Target = DnsName, Detail = strcat(InitiatingProcessFileName, " ", RemoteIP)
+)
+| summarize Events = count(), Targets = make_set(Target, 10), Samples = make_set(Detail, 6), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by Src, Signal
+| extend Timestamp = FirstSeen, Severity = case(Signal startswith "Published update" or Signal startswith "Published telemetry" or Signal startswith "Published console", "High", "Medium"), TimestampUtc = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), LastSeenUtc = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), AfterContainment = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No")
+| project Severity, Timestamp, TimestampUtc, LastSeenUtc, AfterContainment, Src, Signal, Events, Targets, Samples
+| extend SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, 3)
+| sort by SeverityRank asc, Events desc
+| project-away SeverityRank
+| take 100

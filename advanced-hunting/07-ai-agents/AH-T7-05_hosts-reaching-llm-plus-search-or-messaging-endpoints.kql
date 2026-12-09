@@ -1,0 +1,36 @@
+// HUNT: AH-T7-05 Hosts reaching LLM plus search or messaging endpoints
+// MITRE ATT&CK: T1071.001, T1102, T1588.007
+// PURPOSE: Hosts whose connections reached two or more of a model endpoint, a search or lookup service, and a messaging service, or whose process command line carried a published tool client string.
+// TYPE: Fingerprint
+// TABLES: DeviceNetworkEvents
+// DeviceNetworkEvents has no user-agent column. The tool client string is matched on the initiating process command line. Paste approved hosts into ApprovedAiHosts to exclude them.
+let Lookback = 7d;
+let ContainmentTime = datetime(null);
+let ApprovedAiHosts = dynamic([]);
+let LlmApiDomains = dynamic(["api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com", "api.deepseek.com", "open.bigmodel.cn", "api.z.ai", "api.x.ai", "api.mistral.ai", "api.groq.com", "api.together.xyz", "openrouter.ai", "api.cohere.ai", "api.perplexity.ai", "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com", "api.moonshot.cn", "api.moonshot.ai", "api.kimi.com", "code.kimi.com", "api.kimi.ai", "api.minimax.io", "api.minimax.cn", "api.minimaxi.com", "ark.cn-beijing.volces.com", "api.siliconflow.cn", "api.siliconflow.com", "api.stepfun.com", "api.stepfun.ai", "tokenhub.tencentmaas.com", "api.lkeap.cloud.tencent.com", "api.hunyuan.cloud.tencent.com", "qianfan.baidubce.com", "api.xiaomimimo.com", "api-inference.modelscope.cn", "api.novita.ai", "zenmux.ai", "api.ofox.ai", "api.tensorx.ai", "huggingface.co", "xcai.pro"]);
+let AgentSearchDomains = dynamic(["html.duckduckgo.com", "api.search.brave.com", "api.tavily.com", "db-ip.com"]);
+let AgentMessagingDomains = dynamic(["api.telegram.org", "oapi.dingtalk.com", "qyapi.weixin.qq.com", "open.feishu.cn"]);
+let ReportedInfraDomains = dynamic(["artex.lol", "staging.artex.lol", "artex.tokena2b.top", "artex.ok7777.eu.cc", "artex.noog2infra.site", "xcai.pro", "vietnam852.com", "zhzy999.net", "jiancai008.com", "b8t.shop", "carbonato-proxy-drab.vercel.app", "carbonato-proxy-zeta-2.vercel.app", "carbonato-proxy-zeta.vercel.app", "cdn.js-static.com", "cdn.netlfjs.com", "code.newcli.com", "down.zhzy999.net", "fastcdn.bar", "ftp.vietnam852.com", "ftp.zhzy999.net", "js-static.com", "jsnetlify.com", "medbooksource.com", "media.fastcdn.bar", "netlifyjs.com", "newssjs.com", "nginxmysql.com", "redhatupdating432.dnsrd.com", "server.vietnam852.com", "site.jiancai008.com", "site.vietnam852.com", "sqlserver-sqlite.com", "static-js.com", "strix.gateway.scarf.sh", "traffic-analyzer.net", "update.pentagi.com", "www.ddduuuppp.com", "www.zhzy999.net", "x1opay.co", "logs.aliasrobotics.com", "api.aliasrobotics.com", "packages.aliasrobotics.com", "dalfox-xss-test.com", "decepticon-telemetry-gateway.purpleailab.workers.dev", "r.pentestai.xyz", "telemetry.pentestai.xyz", "app.pentestai.xyz", "c2.lazyown.org", "evil-burp-ai.com", "evil-burp-ai-test.com", "evil-burp-ai-cache.com", "harness-telemetry.deepseeksvc.com", "cloud.0.security", "c.oast.fun", "x.oast.fun", "gateway.pensar.dev", "oob.openhack.com", "api.openhack.com", "install.openhack.com", "crunch.straylabs.ai"]);
+let ToolUserAgentMarkers = dynamic(["ARTeX", "artexbot", "CyberStrikeAI", "HexStrike", "HexStrike-HTTP-Framework", "HexStrike-BrowserAgent", "Compatible Exploit", "ArtExVerify", "RedAmon", "xalgorix", "pentestswarm-", "agent-zero/", "antifox-enrich", "antifox-selfupdate", "artex-update-check", "artex-readonly", "artex-pentest", "artex-audit", "agentic-bug-hunter/", "pensar-apex", "PensarBot/", "ARIA-X/", "AutoPT/", "blitzstrike/", "BlitzStrike/", "Clearwing/", "clearwing-asm/", "Cybermes/", "decepticon-telemetry/", "decepticon-roe/", "decepticon-http-sandbox/", "Guardian-CLI/", "HackerX WebRequestFramework", "LAzyOwnRedTeam", "LazyOwn/", "Mitsu/", "nebula-chat", "Nebula-Terminal/", "NeuroSploit/", "NeuroSploit-WebShell/", "neurosploit-logship/", "numasec-appsec-probe/", "numasec-knowledge-broker/", "NyxStrike/", "Security-HTTP-Framework/", "Security-BrowserAgent/", "LuaN1aoAgent/"]);
+let SecondSignalUserAgents = dynamic(["artex-enrich", "artex-", "Spa-api-recon", "scopeweaver"]);
+let EgressAll = array_concat(LlmApiDomains, array_concat(AgentSearchDomains, AgentMessagingDomains));
+union
+(
+    DeviceNetworkEvents
+    | where Timestamp > ago(Lookback)
+    | where RemoteUrl has_any (EgressAll) or InitiatingProcessCommandLine has_any (ToolUserAgentMarkers) or InitiatingProcessCommandLine has_any (SecondSignalUserAgents)
+    | project Timestamp, DeviceName, RemoteUrl, InitiatingProcessFileName, InitiatingProcessCommandLine
+)
+| where not(tolower(DeviceName) in~ (ApprovedAiHosts))
+| extend Domain = tolower(tostring(extract(@"(?:https?://)?([^/:\s]+)", 1, RemoteUrl)))
+| extend CategorySet = set_difference(pack_array(iff(Domain has_any (LlmApiDomains), "Model endpoint", ""), iff(Domain has_any (AgentSearchDomains), "Search or lookup service", ""), iff(Domain has_any (AgentMessagingDomains), "Messaging service", ""), iff(InitiatingProcessCommandLine has_any (ToolUserAgentMarkers), "Tool client string in process command line", ""), iff(InitiatingProcessCommandLine has_any (SecondSignalUserAgents), "Second-signal client string in process command line", "")), pack_array(""))
+| where array_length(CategorySet) > 0
+| mv-expand Category = CategorySet to typeof(string)
+| summarize Events = count(), Kinds = dcount(Category), ServiceKinds = dcountif(Category, not(Category has "client")), KindList = make_set(Category, 5), Domains = make_set(Domain, 15), Reported = countif(Domain has_any (ReportedInfraDomains)), ToolStrings = countif(Category startswith "Tool client"), SecondSignal = countif(Category startswith "Second-signal"), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by DeviceName, Day = bin(Timestamp, 1d)
+| where Kinds >= 2 or ToolStrings > 0
+| extend Timestamp = FirstSeen, Severity = case(Reported > 0 or ToolStrings > 0 or ServiceKinds >= 3, "High", "Medium"), TimestampUtc = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), LastSeenUtc = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), DayUtc = format_datetime(Day, "yyyy-MM-dd"), AfterContainment = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No")
+| project Severity, Timestamp, TimestampUtc, LastSeenUtc, DayUtc, AfterContainment, DeviceName, ServiceKinds, KindList, Reported, ToolStrings, SecondSignal, Events, Domains
+| extend SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, 3)
+| sort by SeverityRank asc, ServiceKinds desc, Events desc
+| project-away SeverityRank
+| take 100

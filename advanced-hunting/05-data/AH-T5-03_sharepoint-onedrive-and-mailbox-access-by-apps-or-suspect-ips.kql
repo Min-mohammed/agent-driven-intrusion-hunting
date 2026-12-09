@@ -1,0 +1,40 @@
+// HUNT: AH-T5-03 SharePoint, OneDrive, and mailbox access by apps or suspect IPs
+// MITRE ATT&CK: T1213.002, T1530, T1567, T1114.002, T1114.003, T1564.008
+// PURPOSE: SharePoint and OneDrive file activity by applications, plus mailbox operations that match a suspect IP, account, app ID, or published tool user agent.
+// TYPE: Fingerprint
+// TABLES: CloudAppEvents
+// Session-ID correlation needs EntraIdSignInEvents, which is outside this query. Match basis is application context, IP, account, app ID, or user agent.
+// Paste suspect values into the empty arrays before relying on the mailbox half.
+let Lookback = 7d;
+let ContainmentTime = datetime(null);
+let SuspectIPs = dynamic([]);
+let SuspectAccounts = dynamic([]);
+let SuspectAppIds = dynamic([]);
+let ToolUserAgentMarkers = dynamic(["ARTeX", "artexbot", "CyberStrikeAI", "HexStrike", "HexStrike-HTTP-Framework", "HexStrike-BrowserAgent", "Compatible Exploit", "ArtExVerify", "RedAmon", "xalgorix", "pentestswarm-", "agent-zero/", "antifox-enrich", "antifox-selfupdate", "artex-update-check", "artex-readonly", "artex-pentest", "artex-audit", "agentic-bug-hunter/", "pensar-apex", "PensarBot/", "ARIA-X/", "AutoPT/", "blitzstrike/", "BlitzStrike/", "Clearwing/", "clearwing-asm/", "Cybermes/", "decepticon-telemetry/", "decepticon-roe/", "decepticon-http-sandbox/", "Guardian-CLI/", "HackerX WebRequestFramework", "LAzyOwnRedTeam", "LazyOwn/", "Mitsu/", "nebula-chat", "Nebula-Terminal/", "NeuroSploit/", "NeuroSploit-WebShell/", "neurosploit-logship/", "numasec-appsec-probe/", "numasec-knowledge-broker/", "NyxStrike/", "Security-HTTP-Framework/", "Security-BrowserAgent/", "LuaN1aoAgent/"]);
+let FileOps = dynamic(["FileDownloaded", "FileSyncDownloadedFull", "FileAccessed", "FileAccessedExtended", "FilePreviewed", "FileCopied", "FileUploaded", "FileModified", "FileDeleted", "SearchQueryPerformed"]);
+let MailOps = dynamic(["MailItemsAccessed", "AttachmentAccess", "Send", "SendAs", "SendOnBehalf", "New-InboxRule", "Set-InboxRule", "UpdateInboxRules", "HardDelete", "SearchQueryInitiatedExchange"]);
+union
+(
+    CloudAppEvents
+    | where Timestamp > ago(Lookback)
+    | where Application has "SharePoint" or Application has "OneDrive" or Application has "Exchange"
+    | where ActionType in~ (FileOps) or ActionType in~ (MailOps) or ActionType has "InboxRule" or ActionType has "MailItemsAccessed"
+    | project Timestamp, Application, ActionType, AccountId, AccountDisplayName, AccountObjectId, AccountType, OAuthAppId, IPAddress, UserAgent, ObjectName, ObjectId, ObjectType
+)
+| extend Account = tolower(coalesce(AccountId, AccountDisplayName, AccountObjectId))
+| extend AppId = tolower(OAuthAppId)
+| extend Plane = case(Application has "Exchange", "Exchange", Application has "OneDrive", "OneDrive", "SharePoint")
+| extend AppOnly = AccountType =~ "Application" or Account has "app@sharepoint"
+| extend SuspectIp = array_length(SuspectIPs) > 0 and IPAddress in~ (SuspectIPs)
+| extend SuspectAccount = array_length(SuspectAccounts) > 0 and (Account in~ (SuspectAccounts) or AccountObjectId in~ (SuspectAccounts))
+| extend SuspectApp = array_length(SuspectAppIds) > 0 and AppId in~ (SuspectAppIds)
+| extend ToolUa = UserAgent has_any (ToolUserAgentMarkers)
+| extend Suspect = SuspectIp or SuspectAccount or SuspectApp or ToolUa
+| where (Plane != "Exchange" and (AppOnly or Suspect)) or (Plane == "Exchange" and Suspect)
+| summarize Events = count(), Downloaded = countif(ActionType in~ ("FileDownloaded", "FileSyncDownloadedFull")), Files = dcount(ObjectName), Actions = make_set(ActionType, 8), Objects = make_set(ObjectName, 10), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by Plane, Account, AppId, AccountType, IPAddress, UserAgent, AppOnly, Suspect
+| extend Timestamp = FirstSeen, Severity = case(Suspect and Plane == "Exchange", "High", Suspect or Downloaded >= 100, "High", "Medium"), AccessType = iff(AppOnly, "App-only", "Delegated or user"), TimestampUtc = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), LastSeenUtc = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), AfterContainment = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No"), MatchBasis = case(SuspectIp, "Suspect IP", SuspectApp, "Suspect app ID", SuspectAccount, "Suspect account", ToolUa, "Published tool user agent", "Application context")
+| project Severity, Timestamp, TimestampUtc, LastSeenUtc, AfterContainment, Plane, AccessType, MatchBasis, Account, AppId, AccountType, IPAddress, UserAgent, Events, Downloaded, Files, Actions, Objects
+| extend SeverityRank = case(Severity == "Critical", 0, Severity == "High", 1, Severity == "Medium", 2, 3)
+| sort by SeverityRank asc, Events desc
+| project-away SeverityRank
+| take 100
