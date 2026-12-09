@@ -59,6 +59,15 @@ MDE_TABLES = {
     "DeviceInfo",
 }
 
+AGG_FUNCTIONS = {
+    "count", "countif", "dcount", "dcountif", "count_distinct", "count_distinctif",
+    "sum", "sumif", "avg", "avgif", "min", "minif", "max", "maxif", "arg_max", "arg_min",
+    "any", "anyif", "take_any", "take_anyif", "make_set", "make_set_if", "make_list",
+    "make_list_if", "make_bag", "make_bag_if", "percentile", "percentiles", "stdev",
+    "stdevif", "stdevp", "variance", "varianceif", "binary_all_and", "binary_all_or",
+    "binary_all_xor", "hll", "hll_merge", "tdigest", "tdigest_merge", "buildschema",
+}
+
 KQL_KEYWORDS = {
     "let", "where", "extend", "project", "project-away", "project-keep", "project-rename",
     "project-reorder", "summarize", "by", "sort", "order", "asc", "desc", "nulls", "first",
@@ -68,7 +77,7 @@ KQL_KEYWORDS = {
     "has", "has_any", "has_all", "hasprefix", "hassuffix", "startswith", "endswith", "matches",
     "regex", "between", "ago", "now", "bin", "bin_at", "case", "iff", "iif", "coalesce",
     "tostring", "tolong", "toint", "toreal", "todouble", "tobool", "todatetime", "totimespan",
-    "tolower", "toupper", "isempty", "isnotempty", "isnull", "isnotnull", "isnull", "strlen",
+    "tolower", "toupper", "isempty", "isnotempty", "isnull", "isnotnull", "strlen",
     "substring", "indexof", "split", "strcat", "strcat_array", "replace_string", "replace_regex",
     "trim", "trim_start", "trim_end", "extract", "extract_all", "parse_json", "parse_url",
     "parse_path", "todynamic", "dynamic", "pack", "pack_array", "bag_pack", "bag_keys",
@@ -81,10 +90,12 @@ KQL_KEYWORDS = {
     "boolean", "guid", "ipv4_is_private", "ipv4_is_in_range", "ipv4_is_in_any_range",
     "ipv4_is_match", "parse_ipv4", "format_datetime", "datetime_diff", "ingestion_time",
     "column_ifexists", "url_decode", "base64_decode_tostring", "hash_sha256", "round",
-    "abs", "floor", "ceiling", "log10", "iff", "of", "step", "from", "to", "default",
+    "abs", "floor", "ceiling", "log10", "of", "step", "from", "to", "default",
     "bag_unpack", "evaluate", "as", "hint", "shufflekey", "strategy", "broadcast",
     "array_index_of", "array_slice", "array_concat", "count_distinct", "count_distinctif",
-    "toscalar", "typeof", "gettype", "regex", "cs", "like", "not", "null", "int64", "uint64",
+    "toscalar", "typeof", "gettype", "cs", "like", "null", "int64", "uint64",
+    "min_of", "max_of", "format_timespan", "startofday", "startofhour", "startofweek",
+    "dayofweek", "hourofday", "reverse", "countof", "parse_csv", "parse_ipv4_mask",
 }
 
 FORBIDDEN_CHARS = {
@@ -147,6 +158,26 @@ def strip_strings_and_comments(text: str) -> str:
     return "".join(out)
 
 
+def split_top_level(expr: str, sep: str = ",") -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    buf: list[str] = []
+    for ch in expr:
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth = max(0, depth - 1)
+        if ch == sep and depth == 0:
+            parts.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
 def check_balanced_brackets(code: str) -> list[str]:
     stack: list[tuple[str, int]] = []
     pairs = {")": "(", "]": "[", "}": "{"}
@@ -167,6 +198,39 @@ def check_balanced_brackets(code: str) -> list[str]:
     return errors
 
 
+def check_re2_regexes(text: str) -> list[str]:
+    """Detect PCRE lookaround assertions unsupported by KQL's RE2 engine."""
+    errors: list[str] = []
+    lines_no_comments = "\n".join(
+        re.sub(r"//.*$", "", ln) for ln in text.splitlines()
+    )
+    # Only flag lookaround syntax inside files that invoke KQL regex operators
+    if not re.search(r"\b(matches\s+regex|replace_regex|extract|extract_all)\b", lines_no_comments):
+        return errors
+    pcre_only = re.compile(r"\(\?[=!<]")
+    for m in re.finditer(r'@?"((?:""|\\.|[^"\\])*)"|@?\'((?:\'\'|\\.|[^\'\\])*)\'', lines_no_comments):
+        lit = m.group(1) if m.group(1) is not None else m.group(2)
+        if lit and pcre_only.search(lit):
+            errors.append(f"RE2-incompatible lookaround in string/regex: {lit[:80]}")
+    return errors
+
+
+def check_duplicate_stage_declarations(code: str) -> list[str]:
+    """Catch KS171 duplicate declarations in any extend/project stage, including after joins/unions."""
+    errors: list[str] = []
+    for m in re.finditer(r"\|\s*(extend|project)\b([^|;]*)", code):
+        op = m.group(1)
+        body = m.group(2).strip()
+        seen: set[str] = set()
+        for item in split_top_level(body, ","):
+            decls, _ = parse_item_target_and_rhs(item)
+            for d in decls:
+                if d in seen:
+                    errors.append(f"duplicate column declaration '{d}' in '{op}' stage (KS171)")
+                seen.add(d)
+    return errors
+
+
 def parse_header(text: str) -> dict[str, str]:
     headers: dict[str, str] = {}
     for line in text.splitlines():
@@ -179,16 +243,16 @@ def parse_header(text: str) -> dict[str, str]:
 
 
 def extract_table_blocks(code: str, valid_tables: set[str]) -> list[tuple[str, str]]:
-    """Find each base table reference and capture its immediate pipe clauses before a join/union/semicolon."""
+    """Find each base table reference (including after '=' or 'union') and capture its pipe clauses."""
     blocks: list[tuple[str, str]] = []
+    tbl_alt = "|".join(sorted(valid_tables, key=len, reverse=True))
     pattern = re.compile(
-        r"(?:^|[;\n\(,])\s*(" + "|".join(sorted(valid_tables, key=len, reverse=True)) + r")\b",
+        r"(?:^|[;\n\(,=]|\bunion\b(?:\s+isfuzzy\s*=\s*(?:true|false))?)\s*(" + tbl_alt + r")\b",
         re.M,
     )
     for m in pattern.finditer(code):
         tbl = m.group(1)
         start = m.end()
-        # Capture until semicolon, closing paren at depth 0, or join/union boundary
         depth = 0
         pos = start
         n = len(code)
@@ -207,155 +271,264 @@ def extract_table_blocks(code: str, valid_tables: set[str]) -> list[tuple[str, s
     return blocks
 
 
-def extract_assigned_names(segment: str) -> set[str]:
-    names: set[str] = set()
-    # Assignment patterns: extend Name = expr, project Name = expr, summarize Name = expr, , Name = expr, (A, B) = arg_max(...)
-    for m in re.finditer(
-        r"(?:^|[,|\(]|\b(?:extend|project|project-rename|summarize|by)\s+)\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)",
-        segment,
-        re.M,
-    ):
-        names.add(m.group(1))
-    for m in re.finditer(r"\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*=", segment):
-        names.add(m.group(1))
-        names.add(m.group(2))
-    # datatable(Col:type, ...)
-    for m in re.finditer(r"datatable\s*\(([^)]*)\)", segment, re.S):
-        for cm in re.finditer(r"([A-Za-z_][A-Za-z0-9_]*)\s*:", m.group(1)):
-            names.add(cm.group(1))
-    # mv-expand X to typeof(...)
-    for m in re.finditer(r"mv-expand\s+([A-Za-z_][A-Za-z0-9_]*)", segment):
-        names.add(m.group(1))
-    return names
+def parse_item_target_and_rhs(item: str) -> tuple[list[str], str]:
+    """Return (declared_names, rhs_expr) for a top-level comma item in extend/project/summarize."""
+    tm = re.match(r"^\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*=(?!=)(.*)$", item, re.S)
+    if tm:
+        return [tm.group(1), tm.group(2)], tm.group(3).strip()
+    bm = re.match(r"^\[[^\]]*\]\s*=(?!=)(.*)$", item, re.S)
+    if bm:
+        return [], bm.group(1).strip()
+    am = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)(.*)$", item, re.S)
+    if am:
+        return [am.group(1)], am.group(2).strip()
+    if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", item):
+        return [item], item
+    return [], item
+
+
+def extract_arg_max_cols(expr: str) -> set[str]:
+    cols: set[str] = set()
+    m = re.match(r"^(?:arg_max|arg_min)\s*\((.*)\)$", expr.strip(), re.S)
+    if not m:
+        return cols
+    args = split_top_level(m.group(1), ",")
+    for a in args:
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", a):
+            cols.add(a)
+    return cols
+
+
+def extract_expr_identifiers(expr: str) -> list[str]:
+    cleaned = re.sub(r"\[[^\]]*\]", " ", expr)
+    cleaned = re.sub(r"\.[A-Za-z_][A-Za-z0-9_]*", " ", cleaned)
+    cleaned = re.sub(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", " (", cleaned)
+    cleaned = re.sub(r"\b(?:kind|isfuzzy|withsource|hint\.[a-z_]+)\s*=\s*[A-Za-z_][A-Za-z0-9_]*", " ", cleaned)
+    cleaned = re.sub(r"\b\d+[smhd]\b", " ", cleaned)
+    cleaned = re.sub(r"\b0x[0-9A-Fa-f]+\b", " ", cleaned)
+    return re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", cleaned)
 
 
 def check_table_columns(
     tbl: str,
     block: str,
     table_cols: set[str],
+    deprecated_cols: dict[str, str],
     let_names: set[str],
     all_tables: set[str],
 ) -> list[str]:
-    """Validate direct column references in the initial pipe stages on a single base table."""
+    """Validate column references, duplicate declarations, and summarize aggregations on a base table."""
     errors: list[str] = []
-    # Split pipeline stages at top-level '|'
-    stages: list[str] = []
-    depth = 0
-    buf: list[str] = []
-    for ch in block:
-        if ch in "([":
-            depth += 1
-        elif ch in ")]":
-            depth = max(0, depth - 1)
-        if ch == "|" and depth == 0:
-            stages.append("".join(buf))
-            buf = []
-        else:
-            buf.append(ch)
-    stages.append("".join(buf))
+    stages = split_top_level(block, "|")
+    in_scope = set(table_cols)
 
-    derived: set[str] = set()
     for st in stages:
         s = st.strip()
         if not s:
             continue
-        op_match = re.match(r"^([A-Za-z_-]+)\b", s)
+        op_match = re.match(r"^([A-Za-z_-]+)\b(.*)$", s, re.S)
         if not op_match:
             continue
         op = op_match.group(1).lower()
-        # Once a join or union or summarize changes the row schema, track carefully:
-        if op in ("join", "union"):
-            # Stop strict base-table column checking past cross-table join/union
-            break
-        # Check identifiers in where / extend / project / summarize / distinct / sort
-        if op in ("where", "extend", "project", "summarize", "distinct", "sort", "order", "top"):
-            # Record newly assigned names on the LHS of '=' before checking RHS, or after
-            lhs_names = set()
-            if op in ("extend", "project", "summarize"):
-                lhs_names = extract_assigned_names(s)
-            # Remove bracketed display column names like ["First Seen"]
-            cleaned = re.sub(r"\[[^\]]*\]", " ", s)
-            # Remove dot-accessed JSON subfields like AdditionalFields.TargetAccount
-            cleaned = re.sub(r"\.[A-Za-z_][A-Za-z0-9_]*", " ", cleaned)
-            # Remove function call names: ident(
-            cleaned = re.sub(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", " (", cleaned)
-            # Remove assignment LHS names
-            if op in ("extend", "project", "summarize"):
-                cleaned = re.sub(r"(?:^|[,(])\s*[A-Za-z_][A-Za-z0-9_]*\s*=(?!=)", " ", cleaned)
-                cleaned = re.sub(r"\(\s*[A-Za-z_][A-Za-z0-9_]*\s*,\s*[A-Za-z_][A-Za-z0-9_]*\s*\)\s*=", " ", cleaned)
-            # Remove named parameters like kind=inner or withsource=Table
-            cleaned = re.sub(r"\b[A-Za-z_][A-Za-z0-9_]*\s*=\s*[A-Za-z_][A-Za-z0-9_]*", " ", cleaned)
-            # Remove timespan/number literals like 15m, 1d, 24h, 30d, 10s
-            cleaned = re.sub(r"\b\d+[smhd]\b", " ", cleaned)
+        body = op_match.group(2).strip()
 
-            for tok in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", cleaned):
-                low = tok.lower()
+        if op in ("join", "union"):
+            break
+
+        if op in ("where", "distinct", "sort", "order", "top"):
+            for tok in extract_expr_identifiers(body):
+                if tok in deprecated_cols and tok not in in_scope:
+                    errors.append(f"deprecated column '{tok}' on '{tbl}' (use '{deprecated_cols[tok]}')")
+                    continue
                 if (
-                    low in KQL_KEYWORDS
-                    or tok in table_cols
-                    or tok in derived
+                    tok.lower() in KQL_KEYWORDS
+                    or tok in in_scope
                     or tok in let_names
                     or tok in all_tables
-                    or tok in lhs_names
                     or tok.startswith("_")
                 ):
                     continue
-                # Common KQL summarize auto-generated names like count_
-                if tok.endswith("_") and tok[:-1].lower() in ("count", "sum", "avg", "min", "max", "dcount"):
-                    continue
                 errors.append(f"unknown column '{tok}' on table '{tbl}' in '{op}' stage")
 
-            if op == "summarize":
-                # After summarize, schema becomes only group-by + aggregated columns
-                by_cols = set()
-                by_m = re.search(r"\bby\b(.*)$", s, re.S)
-                if by_m:
-                    by_part = by_m.group(1)
-                    by_cols |= extract_assigned_names(by_part)
-                    for idm in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", by_part):
-                        if idm in table_cols or idm in derived:
-                            by_cols.add(idm)
-                derived = lhs_names | by_cols | {"count_"}
-                table_cols = set()  # base columns are no longer directly in scope after summarize
-            elif op == "project":
-                kept = set()
-                for idm in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", s):
-                    if idm in table_cols or idm in derived:
-                        kept.add(idm)
-                derived = lhs_names | kept
-                table_cols = set()
-            else:
-                derived |= lhs_names
+        elif op == "extend":
+            seen_declared: set[str] = set()
+            stage_new: set[str] = set()
+            for item in split_top_level(body, ","):
+                decls, rhs = parse_item_target_and_rhs(item)
+                for d in decls:
+                    if d in seen_declared:
+                        errors.append(f"duplicate column declaration '{d}' in 'extend' on table '{tbl}' (KS171)")
+                    seen_declared.add(d)
+                for tok in extract_expr_identifiers(rhs):
+                    if tok in deprecated_cols and tok not in in_scope:
+                        errors.append(f"deprecated column '{tok}' on '{tbl}' (use '{deprecated_cols[tok]}')")
+                        continue
+                    if (
+                        tok.lower() in KQL_KEYWORDS
+                        or tok in in_scope
+                        or tok in stage_new
+                        or tok in let_names
+                        or tok in all_tables
+                        or tok.startswith("_")
+                    ):
+                        continue
+                    errors.append(f"unknown column '{tok}' on table '{tbl}' in 'extend' stage")
+                stage_new.update(decls)
+            in_scope |= stage_new
+
+        elif op == "project":
+            seen_declared = set()
+            next_scope: set[str] = set()
+            for item in split_top_level(body, ","):
+                decls, rhs = parse_item_target_and_rhs(item)
+                for d in decls:
+                    if d in seen_declared:
+                        errors.append(f"duplicate column declaration '{d}' in 'project' on table '{tbl}' (KS171)")
+                    seen_declared.add(d)
+                for tok in extract_expr_identifiers(rhs):
+                    if tok in deprecated_cols and tok not in in_scope:
+                        errors.append(f"deprecated column '{tok}' on '{tbl}' (use '{deprecated_cols[tok]}')")
+                        continue
+                    if (
+                        tok.lower() in KQL_KEYWORDS
+                        or tok in in_scope
+                        or tok in let_names
+                        or tok in all_tables
+                        or tok.startswith("_")
+                    ):
+                        continue
+                    errors.append(f"unknown column '{tok}' on table '{tbl}' in 'project' stage")
+                next_scope.update(decls)
+            in_scope = next_scope
+
+        elif op == "summarize":
+            by_idx = -1
+            depth = 0
+            i = 0
+            while i < len(body):
+                ch = body[i]
+                if ch in "([":
+                    depth += 1
+                elif ch in ")]":
+                    depth = max(0, depth - 1)
+                elif depth == 0 and re.match(r"\bby\b", body[i:]):
+                    prev_ok = i == 0 or not (body[i - 1].isalnum() or body[i - 1] == "_")
+                    if prev_ok:
+                        by_idx = i
+                        break
+                i += 1
+            agg_part = body[:by_idx].strip() if by_idx >= 0 else body
+            by_part = body[by_idx + 2:].strip() if by_idx >= 0 else ""
+
+            seen_declared = set()
+            next_scope = set()
+
+            for item in split_top_level(agg_part, ","):
+                decls, rhs = parse_item_target_and_rhs(item)
+                for d in decls:
+                    if d in seen_declared:
+                        errors.append(f"duplicate column declaration '{d}' in 'summarize' on table '{tbl}' (KS171)")
+                    seen_declared.add(d)
+                fn_m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(", rhs)
+                if not fn_m or fn_m.group(1).lower() not in AGG_FUNCTIONS:
+                    called_fns = {fn.lower() for fn in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", rhs)}
+                    if not (called_fns & AGG_FUNCTIONS):
+                        errors.append(f"non-aggregation expression '{item[:60]}' inside 'summarize' on table '{tbl}'")
+                for tok in extract_expr_identifiers(rhs):
+                    if tok in deprecated_cols and tok not in in_scope:
+                        errors.append(f"deprecated column '{tok}' on '{tbl}' (use '{deprecated_cols[tok]}')")
+                        continue
+                    if (
+                        tok.lower() in KQL_KEYWORDS
+                        or tok in in_scope
+                        or tok in let_names
+                        or tok in all_tables
+                        or tok.startswith("_")
+                    ):
+                        continue
+                    errors.append(f"unknown column '{tok}' on table '{tbl}' in 'summarize' stage")
+                if decls:
+                    next_scope.update(decls)
+                else:
+                    next_scope |= extract_arg_max_cols(rhs)
+                    if fn_m:
+                        next_scope.add(fn_m.group(1) + "_")
+
+            for item in split_top_level(by_part, ","):
+                decls, rhs = parse_item_target_and_rhs(item)
+                for tok in extract_expr_identifiers(rhs):
+                    if tok in deprecated_cols and tok not in in_scope:
+                        errors.append(f"deprecated column '{tok}' on '{tbl}' (use '{deprecated_cols[tok]}')")
+                        continue
+                    if (
+                        tok.lower() in KQL_KEYWORDS
+                        or tok in in_scope
+                        or tok in let_names
+                        or tok in all_tables
+                        or tok.startswith("_")
+                    ):
+                        continue
+                    errors.append(f"unknown column '{tok}' on table '{tbl}' in 'summarize by' stage")
+                next_scope.update(decls)
+                if not decls:
+                    bm = re.match(r"^bin\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)", rhs)
+                    if bm:
+                        next_scope.add(bm.group(1))
+            in_scope = next_scope
+
+        elif op == "project-away":
+            for item in split_top_level(body, ","):
+                in_scope.discard(item)
+
         elif op == "project-rename":
-            derived |= extract_assigned_names(s)
+            for item in split_top_level(body, ","):
+                decls, rhs = parse_item_target_and_rhs(item)
+                in_scope.discard(rhs)
+                in_scope.update(decls)
+
         elif op == "mv-expand":
-            derived |= extract_assigned_names(s)
+            m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)", body)
+            if m:
+                in_scope.add(m.group(1))
+
     return errors
 
 
-def check_custom_detection(text: str, code: str, tables_found: list[str], schema: dict) -> list[str]:
+def check_custom_detection(headers: dict[str, str], code: str, tables_found: list[str]) -> list[str]:
     errors: list[str] = []
     if len(tables_found) != 1:
         errors.append(f"custom detection must reference exactly 1 table, found {tables_found}")
-    if re.search(r"\|\s*where\s+Timestamp\b", code):
-        errors.append("custom detection must not hardcode a Timestamp filter (Defender prefilters by lookback)")
     if re.search(r"\|\s*(take|limit)\s+\d+\s*$", code.strip()):
         errors.append("custom detection must not end with take/limit")
 
-    # Check final projection contains Timestamp, ReportId, and required entity column
-    lines = [ln.strip() for ln in code.splitlines() if ln.strip()]
-    tail = "\n".join(lines[-8:])
-    has_project = bool(re.search(r"\|\s*project\b", tail))
-    has_summarize = bool(re.search(r"\|\s*summarize\b", code))
-    if has_project or has_summarize:
-        if not re.search(r"\bTimestamp\b", tail):
+    stages = [s.strip() for s in split_top_level(code, "|") if s.strip()]
+    for st in stages:
+        if re.match(r"^where\b", st, re.I):
+            if re.search(r"\bTimestamp\b", st) and re.search(r"\b(ago|now|datetime|between)\b", st):
+                errors.append("custom detection must not hardcode a Timestamp filter (Defender prefilters by lookback)")
+
+    freq = headers.get("FREQUENCY", "")
+    if "NRT" in freq.upper() or "CONTINUOUS" in freq.upper():
+        if re.search(r"\bdynamic\s*\(", code):
+            errors.append("Continuous (NRT) custom detection cannot use dynamic() literals")
+        if re.search(r"\b(has_any|in~|join|union|externaldata)\b", code):
+            errors.append("Continuous (NRT) custom detection uses unsupported NRT operator (has_any/in~/join/union/externaldata)")
+
+    final_proj_stage = None
+    for st in reversed(stages):
+        if re.match(r"^(project|summarize)\b", st, re.I) and not re.match(r"^project-(away|reorder)\b", st, re.I):
+            final_proj_stage = st
+            break
+
+    if final_proj_stage:
+        if not re.search(r"\bTimestamp\b", final_proj_stage):
             errors.append("custom detection final output must project Timestamp")
-        if not re.search(r"\bReportId\b", tail):
+        if not re.search(r"\bReportId\b", final_proj_stage):
             errors.append("custom detection final output must project ReportId")
         if tables_found:
             tbl = tables_found[0]
             if tbl in MDE_TABLES:
-                if not re.search(r"\bDeviceId\b", tail):
+                if not re.search(r"\bDeviceId\b", final_proj_stage):
                     errors.append(f"MDE custom detection on {tbl} must project DeviceId")
             else:
                 entity_cols = (
@@ -366,7 +539,7 @@ def check_custom_detection(text: str, code: str, tables_found: list[str], schema
                     "ServicePrincipalId",
                     "ApplicationId",
                 )
-                if not any(re.search(rf"\b{c}\b", tail) for c in entity_cols):
+                if not any(re.search(rf"\b{c}\b", final_proj_stage) for c in entity_cols):
                     errors.append(f"custom detection on {tbl} must project an entity identifier column")
     return errors
 
@@ -377,12 +550,10 @@ def verify_file(path: pathlib.Path, schema: dict) -> list[str]:
     is_cd = rel.startswith("custom-detections/")
     errors: list[str] = []
 
-    # Character hygiene
     for bad_ch, desc in FORBIDDEN_CHARS.items():
         if bad_ch in text:
             errors.append(f"contains forbidden character: {desc}")
 
-    # Header checks
     headers = parse_header(text)
     if is_cd:
         required_headers = ["DETECTION", "MITRE ATT&CK", "PURPOSE", "FREQUENCY", "SEVERITY", "IMPACTED ASSETS", "TABLES"]
@@ -392,18 +563,17 @@ def verify_file(path: pathlib.Path, schema: dict) -> list[str]:
         if h not in headers or not headers[h]:
             errors.append(f"missing required header '// {h}:'")
 
-    # Template parameter leak checks (Sentinel workbook placeholders or unexpanded generator tokens)
     if re.search(r"\{[A-Z][A-Za-z0-9_]*(?::[A-Za-z0-9_]+)?\}", text):
         errors.append("contains unresolved Sentinel workbook parameter placeholder '{...}'")
     if re.search(r"@@[A-Z]+:[A-Za-z0-9_]+@@", text):
         errors.append("contains unresolved generator placeholder '@@...@@'")
 
+    errors.extend(check_re2_regexes(text))
+
     code = strip_strings_and_comments(text)
-
-    # Balanced brackets
     errors.extend(check_balanced_brackets(code))
+    errors.extend(check_duplicate_stage_declarations(code))
 
-    # Disallowed operators / Sentinel column names
     if re.search(r"\bcontains\b|\bcontains_cs\b|!contains\b", code):
         errors.append("uses 'contains' operator (use has/has_any/=~ instead)")
     if re.search(r"\bproject\s*\*", code):
@@ -411,7 +581,6 @@ def verify_file(path: pathlib.Path, schema: dict) -> list[str]:
     if re.search(r"\bTimeGenerated\b", code):
         errors.append("references 'TimeGenerated' (Defender Advanced Hunting uses 'Timestamp')")
 
-    # Deprecated & Sentinel-only tables
     for old_tbl, new_tbl in schema["deprecatedTables"].items():
         if re.search(rf"\b{old_tbl}\b", code):
             errors.append(f"uses deprecated table '{old_tbl}' (replaced by '{new_tbl}')")
@@ -419,17 +588,7 @@ def verify_file(path: pathlib.Path, schema: dict) -> list[str]:
         if re.search(rf"\b{s_tbl}\b", code):
             errors.append(f"uses Sentinel-only table '{s_tbl}'")
 
-    # Deprecated columns
-    for tbl_name, col_map in schema["deprecatedColumns"].items():
-        if re.search(rf"\b{tbl_name}\b", code):
-            for old_col, new_col in col_map.items():
-                if re.search(rf"\b{old_col}\b", code):
-                    errors.append(f"uses deprecated column '{old_col}' on '{tbl_name}' (replaced by '{new_col}')")
-
-    # Collect let variable names
     let_names = set(re.findall(r"\blet\s+([A-Za-z_][A-Za-z0-9_]*)\s*=", code))
-
-    # Identify referenced schema tables
     valid_tables = set(schema["tables"].keys())
     referenced_tables = sorted(
         {t for t in valid_tables if re.search(rf"\b{t}\b", code)}
@@ -437,20 +596,27 @@ def verify_file(path: pathlib.Path, schema: dict) -> list[str]:
     if not referenced_tables:
         errors.append("references no recognized Defender XDR Advanced Hunting table")
 
-    # Compare // TABLES: header with actual referenced tables
     if "TABLES" in headers:
         declared = sorted({t.strip() for t in headers["TABLES"].split(",") if t.strip()})
         if declared != referenced_tables:
             errors.append(f"// TABLES header {declared} does not match referenced tables {referenced_tables}")
 
-    # Validate direct column references on every base table block
+    deprecated_by_table = schema.get("deprecatedColumns", {})
     for tbl, block in extract_table_blocks(code, valid_tables):
         tbl_cols = set(schema["tables"][tbl]["columns"].keys())
-        errors.extend(check_table_columns(tbl, block, tbl_cols, let_names, valid_tables))
+        errors.extend(
+            check_table_columns(
+                tbl,
+                block,
+                tbl_cols,
+                deprecated_by_table.get(tbl, {}),
+                let_names,
+                valid_tables,
+            )
+        )
 
-    # Interactive vs Custom Detection specifics
     if is_cd:
-        errors.extend(check_custom_detection(text, code, referenced_tables, schema))
+        errors.extend(check_custom_detection(headers, code, referenced_tables))
     else:
         if not re.search(r"\bTimestamp\b", code):
             errors.append("interactive hunting query does not reference 'Timestamp'")

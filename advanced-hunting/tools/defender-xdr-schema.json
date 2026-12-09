@@ -218,7 +218,7 @@
         "InitiatingProcessVersionInfoCompanyName": "string",
         "InitiatingProcessVersionInfoProductName": "string",
         "InitiatingProcessVersionInfoProductVersion": "string",
-        " InitiatingProcessVersionInfoInternalFileName": "string",
+        "InitiatingProcessVersionInfoInternalFileName": "string",
         "InitiatingProcessVersionInfoOriginalFileName": "string",
         "InitiatingProcessVersionInfoFileDescription": "string",
         "InitiatingProcessParentId": "long",
