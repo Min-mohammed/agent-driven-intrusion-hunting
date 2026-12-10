@@ -1,6 +1,6 @@
-// DETECTION: CD-06 Reported ARTEX infrastructure or callback connection
+// DETECTION: CD-06 Connection to reported infrastructure or a callback service
 // MITRE ATT&CK: T1071, T1105
-// PURPOSE: A device connected to a reported ARTEX address or domain, or to a request-capture callback service.
+// PURPOSE: A connection event referenced a listed address, domain, or request-capture service. Check ActionType: a failed attempt is not a successful connection. A match does not establish who used it.
 // FREQUENCY: Continuous (NRT)
 // SEVERITY: High
 // IMPACTED ASSETS: Device
@@ -14,9 +14,6 @@ DeviceNetworkEvents
     "144.172.64.60",
     "144.172.64.99",
     "144.172.64.128",
-    "199.19.77.84",
-    "65.87.223.26",
-    "157.22.126.128",
     "199.19.95.66",
     "199.19.95.67",
     "199.19.95.68",
@@ -35,15 +32,8 @@ DeviceNetworkEvents
     "203.160.133.172",
     "209.209.85.38",
     "23.158.220.98",
-    "161.8.161.140",
-    "23.248.226.250",
-    "23.248.226.251",
-    "23.248.226.252",
-    "23.248.226.253",
-    "23.248.226.254",
     "104.194.150.21",
     "167.88.172.97",
-    "207.5.195.93",
     "176.65.144.71",
     "31.56.206.187",
     "31.59.92.155",
@@ -108,7 +98,6 @@ DeviceNetworkEvents
     "207.180.249.248",
     "209.126.4.170",
     "209.38.44.23",
-    "212.11.64.250",
     "213.136.79.115",
     "213.136.83.197",
     "213.21.239.62",
@@ -134,19 +123,8 @@ DeviceNetworkEvents
     "89.117.145.158",
     "89.46.234.50",
     "91.99.195.164",
-    "95.133.168.226",
-    "95.40.73.129",
-    "118.100.234.120",
-    "74.211.97.67"
+    "95.133.168.226"
 )
-    or RemoteUrl matches regex "(?i)artex\\.lol|staging\\.artex\\.lol|artex\\.tokena2b\\.top|artex\\.ok7777\\.eu\\.cc|artex\\.noog2infra\\.site|xcai\\.pro|vietnam852\\.com|zhzy999\\.net|jiancai008\\.com|b8t\\.shop|carbonato\\-proxy\\-drab\\.vercel\\.app|carbonato\\-proxy\\-zeta\\-2\\.vercel\\.app|carbonato\\-proxy\\-zeta\\.vercel\\.app|cdn\\.js\\-static\\.com|cdn\\.netlfjs\\.com|code\\.newcli\\.com|down\\.zhzy999\\.net|fastcdn\\.bar|ftp\\.vietnam852\\.com|ftp\\.zhzy999\\.net"
-    or InitiatingProcessCommandLine matches regex "(?i)artex\\.lol|staging\\.artex\\.lol|artex\\.tokena2b\\.top|artex\\.ok7777\\.eu\\.cc|artex\\.noog2infra\\.site|xcai\\.pro|vietnam852\\.com|zhzy999\\.net|jiancai008\\.com|b8t\\.shop|carbonato\\-proxy\\-drab\\.vercel\\.app|carbonato\\-proxy\\-zeta\\-2\\.vercel\\.app|carbonato\\-proxy\\-zeta\\.vercel\\.app|cdn\\.js\\-static\\.com|cdn\\.netlfjs\\.com|code\\.newcli\\.com|down\\.zhzy999\\.net|fastcdn\\.bar|ftp\\.vietnam852\\.com|ftp\\.zhzy999\\.net"
-    or RemoteUrl matches regex "(?i)js\\-static\\.com|jsnetlify\\.com|medbooksource\\.com|media\\.fastcdn\\.bar|netlifyjs\\.com|newssjs\\.com|nginxmysql\\.com|redhatupdating432\\.dnsrd\\.com|server\\.vietnam852\\.com|site\\.jiancai008\\.com|site\\.vietnam852\\.com|sqlserver\\-sqlite\\.com|static\\-js\\.com|strix\\.gateway\\.scarf\\.sh|traffic\\-analyzer\\.net|update\\.pentagi\\.com|www\\.ddduuuppp\\.com|www\\.zhzy999\\.net|x1opay\\.co|logs\\.aliasrobotics\\.com"
-    or InitiatingProcessCommandLine matches regex "(?i)js\\-static\\.com|jsnetlify\\.com|medbooksource\\.com|media\\.fastcdn\\.bar|netlifyjs\\.com|newssjs\\.com|nginxmysql\\.com|redhatupdating432\\.dnsrd\\.com|server\\.vietnam852\\.com|site\\.jiancai008\\.com|site\\.vietnam852\\.com|sqlserver\\-sqlite\\.com|static\\-js\\.com|strix\\.gateway\\.scarf\\.sh|traffic\\-analyzer\\.net|update\\.pentagi\\.com|www\\.ddduuuppp\\.com|www\\.zhzy999\\.net|x1opay\\.co|logs\\.aliasrobotics\\.com"
-    or RemoteUrl matches regex "(?i)api\\.aliasrobotics\\.com|packages\\.aliasrobotics\\.com|dalfox\\-xss\\-test\\.com|decepticon\\-telemetry\\-gateway\\.purpleailab\\.workers\\.dev|r\\.pentestai\\.xyz|telemetry\\.pentestai\\.xyz|app\\.pentestai\\.xyz|c2\\.lazyown\\.org|evil\\-burp\\-ai\\.com|evil\\-burp\\-ai\\-test\\.com|evil\\-burp\\-ai\\-cache\\.com|harness\\-telemetry\\.deepseeksvc\\.com|cloud\\.0\\.security|c\\.oast\\.fun|x\\.oast\\.fun|gateway\\.pensar\\.dev|oob\\.openhack\\.com|api\\.openhack\\.com|install\\.openhack\\.com|crunch\\.straylabs\\.ai"
-    or InitiatingProcessCommandLine matches regex "(?i)api\\.aliasrobotics\\.com|packages\\.aliasrobotics\\.com|dalfox\\-xss\\-test\\.com|decepticon\\-telemetry\\-gateway\\.purpleailab\\.workers\\.dev|r\\.pentestai\\.xyz|telemetry\\.pentestai\\.xyz|app\\.pentestai\\.xyz|c2\\.lazyown\\.org|evil\\-burp\\-ai\\.com|evil\\-burp\\-ai\\-test\\.com|evil\\-burp\\-ai\\-cache\\.com|harness\\-telemetry\\.deepseeksvc\\.com|cloud\\.0\\.security|c\\.oast\\.fun|x\\.oast\\.fun|gateway\\.pensar\\.dev|oob\\.openhack\\.com|api\\.openhack\\.com|install\\.openhack\\.com|crunch\\.straylabs\\.ai"
-    or RemoteUrl matches regex "(?i)webhook\\.site|requestbin|pipedream\\.net|beeceptor\\.com|interact\\.sh|oastify\\.com|burpcollaborator|ngrok|trycloudflare\\.com|temp\\.sh|transfer\\.sh|requestcatcher\\.com|dnslog\\.cn|ceye\\.io|requestrepo\\.com|serveo\\.net|devtunnels\\.ms|support\\.pentagi\\.com|api\\.keenable\\.ai"
-    or InitiatingProcessCommandLine matches regex "(?i)webhook\\.site|requestbin|pipedream\\.net|beeceptor\\.com|interact\\.sh|oastify\\.com|burpcollaborator|ngrok|trycloudflare\\.com|temp\\.sh|transfer\\.sh|requestcatcher\\.com|dnslog\\.cn|ceye\\.io|requestrepo\\.com|serveo\\.net|devtunnels\\.ms|support\\.pentagi\\.com|api\\.keenable\\.ai"
-    or RemoteUrl matches regex "(?i)oast\\."
-    or InitiatingProcessCommandLine matches regex "(?i)oast\\."
+    or RemoteUrl matches regex @"(?i)^(?:[a-z][a-z0-9+.\-]*://)?(?:[^/@?#\s]*@)?(?:[a-z0-9_\-]+\.)*(?:artex\.lol|staging\.artex\.lol|artex\.tokena2b\.top|artex\.ok7777\.eu\.cc|artex\.noog2infra\.site|xcai\.pro|b8t\.shop|carbonato-proxy-drab\.vercel\.app|carbonato-proxy-zeta-2\.vercel\.app|carbonato-proxy-zeta\.vercel\.app|cdn\.js-static\.com|cdn\.netlfjs\.com|code\.newcli\.com|down\.zhzy999\.net|fastcdn\.bar|ftp\.vietnam852\.com|ftp\.zhzy999\.net|js-static\.com|jsnetlify\.com|medbooksource\.com|media\.fastcdn\.bar|netlifyjs\.com|newssjs\.com|nginxmysql\.com|redhatupdating432\.dnsrd\.com|server\.vietnam852\.com|site\.jiancai008\.com|site\.vietnam852\.com|sqlserver-sqlite\.com|static-js\.com|strix\.gateway\.scarf\.sh|traffic-analyzer\.net|update\.pentagi\.com|www\.ddduuuppp\.com|www\.zhzy999\.net|x1opay\.co|logs\.aliasrobotics\.com|api\.aliasrobotics\.com|packages\.aliasrobotics\.com|dalfox-xss-test\.com|decepticon-telemetry-gateway\.purpleailab\.workers\.dev|r\.pentestai\.xyz|telemetry\.pentestai\.xyz|app\.pentestai\.xyz|c2\.lazyown\.org|evil-burp-ai\.com|evil-burp-ai-test\.com|evil-burp-ai-cache\.com|harness-telemetry\.deepseeksvc\.com|cloud\.0\.security|c\.oast\.fun|x\.oast\.fun|gateway\.pensar\.dev|oob\.openhack\.com|api\.openhack\.com|install\.openhack\.com|crunch\.straylabs\.ai)\.?(?::[0-9]+)?(?:[/?#]|$)"
+    or RemoteUrl matches regex @"(?i)^(?:[a-z][a-z0-9+.\-]*://)?(?:[^/@?#\s]*@)?(?:[a-z0-9_\-]+\.)*(?:webhook\.site|requestbin\.com|pipedream\.net|beeceptor\.com|interact\.sh|oastify\.com|burpcollaborator\.net|ngrok\.io|ngrok-free\.app|trycloudflare\.com|temp\.sh|transfer\.sh|requestcatcher\.com|dnslog\.cn|ceye\.io|requestrepo\.com|serveo\.net|devtunnels\.ms|support\.pentagi\.com|api\.keenable\.ai)\.?(?::[0-9]+)?(?:[/?#]|$)"
 | project Timestamp, ReportId, DeviceId, DeviceName, ActionType, RemoteIP, RemotePort, RemoteUrl, InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessAccountName

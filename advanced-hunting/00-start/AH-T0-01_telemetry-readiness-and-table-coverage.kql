@@ -1,10 +1,10 @@
 // HUNT: AH-T0-01 Telemetry readiness and table coverage
 // MITRE ATT&CK: TA0005
-// PURPOSE: Counts rows, active days, and first and last events for every live Defender XDR advanced hunting table over 30 days, and labels each table covered, partial, missing, or snapshot-only.
+// PURPOSE: Counts observed rows and active UTC dates for the 19 tables used by this pack. An empty table is not proof of an ingestion failure.
 // TYPE: Coverage
 // TABLES: DeviceProcessEvents, DeviceNetworkEvents, DeviceFileEvents, DeviceEvents, AlertInfo, AlertEvidence, EntraIdSignInEvents, EntraIdSpnSignInEvents, GraphAPIAuditEvents, CloudAppEvents, IdentityLogonEvents, IdentityDirectoryEvents, DeviceInfo, DeviceLogonEvents, DeviceRegistryEvents, IdentityQueryEvents, OAuthAppInfo, AgentsInfo, IdentityInfo
 let Lookback = 30d;
-let WindowDays = 30;
+let WindowDays = datetime_diff("day", now(), ago(Lookback)) + 1;
 let Expected = datatable(TableName:string, Plane:string, Tier:string, Enables:string)
 [
     "DeviceProcessEvents", "Endpoint", "Core", "Process creation with command line and parent chain on onboarded devices",
@@ -142,24 +142,27 @@ let Seen = union isfuzzy=true
     | extend Rows, TableName = "IdentityInfo", ActiveDays = long(null), FirstSeen = datetime(null), LastSeen = datetime(null)
     );
 Expected
-| join kind=leftouter Seen on TableName
+| join kind=leftouter (Seen | extend Returned = true) on TableName
 | extend Rows = coalesce(Rows, tolong(0))
 | extend Coverage = case(
-    TableName == "IdentityInfo" and Rows > 0, "Snapshot present: no event Timestamp in the live schema",
-    Rows == 0 or isnull(FirstSeen), "Not ingested",
+    isnull(Returned), "Table unavailable to this query",
+    TableName == "IdentityInfo" and Rows > 0, "Snapshot present: no event Timestamp in the bundled schema",
+    TableName == "IdentityInfo", "No snapshot rows observed",
+    Rows == 0 or isnull(FirstSeen), "No rows observed in lookback",
     FirstSeen > ago(Lookback) + 1d, "Partial: first event is later than the start of the lookback",
     LastSeen < ago(2d), "Partial: no events in the last two days",
     "Covered")
 | extend CoveragePct = iff(TableName == "IdentityInfo", long(null), tolong(round(100.0 * todouble(coalesce(ActiveDays, tolong(0))) / WindowDays, 0)))
 | extend Severity = case(
-    Tier == "Core" and Coverage == "Not ingested", "High",
+    Tier == "Core" and Rows == 0, "High",
     Tier == "Core" and Coverage startswith "Partial", "Medium",
-    Tier == "High value" and Coverage == "Not ingested", "Medium",
+    Tier == "High value" and Rows == 0, "Medium",
     "Low")
 | extend Note = case(
-    Coverage startswith "Snapshot", "Active days cannot be computed because the live schema has no event Timestamp on this table",
-    Coverage == "Not ingested", "No rows in the 30 day lookback",
-    Coverage startswith "Partial: first", "Ingestion or retention does not cover the full lookback",
+    isnull(Returned), "Check the query warnings, table availability and your permissions",
+    TableName == "IdentityInfo", "This is a snapshot count, not time-window coverage",
+    Rows == 0, "Check event volume, permissions, retention and collection before diagnosing an ingestion failure",
+    Coverage startswith "Partial: first", "No events were observed near the start of the lookback",
     Coverage startswith "Partial: no events", "The table went quiet before the end of the lookback",
     "Rows are present across the lookback")
 | project Severity, Coverage, Table = TableName, Tier, Plane, Enables, ["Rows In Lookback"] = Rows, ["Active Days"] = ActiveDays, ["Coverage Pct"] = CoveragePct, ["First Seen (UTC)"] = iff(isnull(FirstSeen), "", format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss")), ["Last Seen (UTC)"] = iff(isnull(LastSeen), "", format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss")), Note

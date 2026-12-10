@@ -7,6 +7,10 @@ Validates every .kql file under advanced-hunting/ against tools/defender-xdr-sch
 
 from __future__ import annotations
 
+import argparse
+import csv
+import hashlib
+import io
 import json
 import pathlib
 import re
@@ -14,6 +18,8 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCHEMA_PATH = ROOT / "tools" / "defender-xdr-schema.json"
+INDICATOR_PATH = ROOT / "tools" / "reported-indicators.json"
+INDICATOR_TYPES = {"ReportedInfraIPs": "ipv4", "ReportedInfraDomains": "domain", "ReportedFileHashes": "sha256"}
 
 SENTINEL_ONLY_TABLES = {
     "SecurityEvent",
@@ -496,6 +502,8 @@ def check_table_columns(
 
 def check_custom_detection(headers: dict[str, str], code: str, tables_found: list[str]) -> list[str]:
     errors: list[str] = []
+    if headers.get("SEVERITY") not in {"Informational", "Low", "Medium", "High"}:
+        errors.append("custom detection severity must be Informational, Low, Medium or High")
     if len(tables_found) != 1:
         errors.append(f"custom detection must reference exactly 1 table, found {tables_found}")
     if re.search(r"\|\s*(take|limit)\s+\d+\s*$", code.strip()):
@@ -511,7 +519,7 @@ def check_custom_detection(headers: dict[str, str], code: str, tables_found: lis
     if "NRT" in freq.upper() or "CONTINUOUS" in freq.upper():
         if re.search(r"\bdynamic\s*\(", code):
             errors.append("Continuous (NRT) custom detection cannot use dynamic() literals")
-        if re.search(r"\b(has_any|in~|join|union|externaldata)\b", code):
+        if re.search(r"\bin~|\b(has_any|join|union|externaldata)\b", code):
             errors.append("Continuous (NRT) custom detection uses unsupported NRT operator (has_any/in~/join/union/externaldata)")
 
     final_proj_stage = None
@@ -626,16 +634,67 @@ def verify_file(path: pathlib.Path, schema: dict) -> list[str]:
     return errors
 
 
+def check_indicator_source(csv_path: pathlib.Path, snapshot: dict) -> list[str]:
+    raw = csv_path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != snapshot["sourceSha256"]:
+        return ["indicator CSV checksum differs from the pinned source"]
+    rows = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""))
+    eligible = {(r["type"], r["value"].lower()) for r in rows
+                if not r["review_by"] or r["review_by"] >= snapshot["reviewedOn"]}
+    return [f"{name}: {value} absent, wrong type, or overdue on the snapshot date"
+            for name, kind in INDICATOR_TYPES.items() for value in snapshot["lists"][name]
+            if (kind, value) not in eligible]
+
+
+def check_indicator_copies(path: pathlib.Path, text: str, snapshot: dict) -> list[str]:
+    lists = snapshot["lists"]
+    errors = []
+    for name in INDICATOR_TYPES:
+        for m in re.finditer(rf"(?m)^let\s+{name}\s*=\s*", text):
+            arr = re.match(r"dynamic\(\s*(\[[^]]*\])\s*\)\s*;", text[m.end():])
+            if not arr or json.loads(arr[1]) != lists[name]:
+                errors.append(f"{name} differs from reported-indicators.json")
+    if path.name.startswith("CD-06_"):
+        ips = re.search(r"\bRemoteIP in \(([^)]*)\)", text)
+        if not ips or json.loads("[" + ips[1] + "]") != lists["ReportedInfraIPs"]:
+            errors.append("CD-06 IP list differs from reported-indicators.json")
+        # Compare the host portion as well as both boundaries; an unanchored list is not equivalent.
+        prefix = r"(?i)^(?:[a-z][a-z0-9+.\-]*://)?(?:[^/@?#\s]*@)?(?:[a-z0-9_\-]+\.)*(?:"
+        suffix = r")\.?(?::[0-9]+)?(?:[/?#]|$)"
+        patterns = [prefix + "|".join(v.replace(".", r"\.") for v in group) + suffix
+                    for group in (lists["ReportedInfraDomains"], snapshot["callbackServiceDomains"])]
+        if re.findall(r'(?m)^\s*or RemoteUrl matches regex @"([^"]+)"\s*$', text) != patterns:
+            errors.append("CD-06 host expressions differ from reviewed domains or hostname boundaries")
+    if path.name.startswith("CD-07_"):
+        if re.findall(r'\bSHA256\s*=~\s*"([^"]+)"', text) != lists["ReportedFileHashes"]:
+            errors.append("CD-07 hash list differs from reported-indicators.json")
+    return errors
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--indicator-source", type=pathlib.Path,
+                        help="Also verify the defaults against a local copy of the pinned upstream indicators.csv")
+    args = parser.parse_args()
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    indicators = json.loads(INDICATOR_PATH.read_bytes())
     kql_files = sorted(ROOT.rglob("*.kql"))
     if not kql_files:
         print("No .kql files found under advanced-hunting/.")
         return 1
 
     total_errors = 0
+    if args.indicator_source:
+        issues = check_indicator_source(args.indicator_source, indicators)
+        for issue in issues:
+            print(f"FAIL {issue}")
+        total_errors += len(issues)
     for f in kql_files:
         errs = verify_file(f, schema)
+        try:
+            errs.extend(check_indicator_copies(f, f.read_text(encoding="utf-8"), indicators))
+        except json.JSONDecodeError as exc:
+            errs.append(f"invalid inline indicator list: {exc.msg}")
         rel = f.relative_to(ROOT).as_posix()
         if errs:
             print(f"FAIL {rel}")
@@ -646,7 +705,7 @@ def main() -> int:
             print(f"PASS {rel}")
 
     print(
-        f"\nVerified {len(kql_files)} queries against {len(schema['tables'])} live Defender XDR tables "
+        f"\nStatically checked {len(kql_files)} queries against {len(schema['tables'])} bundled table definitions "
         f"(docs updated {schema['docsUpdatedAt']}): {total_errors} error(s)."
     )
     return 1 if total_errors else 0

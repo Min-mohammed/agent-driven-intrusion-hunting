@@ -14,24 +14,27 @@ union
     DeviceProcessEvents
     | where Timestamp > ago(Lookback)
     | where tolower(SHA256) in~ (AllHashes) or tolower(InitiatingProcessSHA256) in~ (AllHashes)
-    | project Timestamp, Source = "DeviceProcessEvents", DeviceName, Account = AccountName, FileName, FolderPath, SHA256, ParentHash = InitiatingProcessSHA256, Cmd = substring(ProcessCommandLine, 0, 260)
+    | project Timestamp, Source = "DeviceProcessEvents", DeviceName, Account = AccountName, FileName, FolderPath, SHA256, ParentHash = InitiatingProcessSHA256, ParentFile = InitiatingProcessFileName, ParentFolder = InitiatingProcessFolderPath, Cmd = substring(ProcessCommandLine, 0, 260), ParentCmd = substring(InitiatingProcessCommandLine, 0, 260)
 ),
 (
     DeviceFileEvents
     | where Timestamp > ago(Lookback)
     | where tolower(SHA256) in~ (AllHashes) or tolower(InitiatingProcessSHA256) in~ (AllHashes)
-    | project Timestamp, Source = "DeviceFileEvents", DeviceName, Account = InitiatingProcessAccountName, FileName, FolderPath, SHA256, ParentHash = InitiatingProcessSHA256, Cmd = substring(InitiatingProcessCommandLine, 0, 260)
+    | project Timestamp, Source = "DeviceFileEvents", DeviceName, Account = InitiatingProcessAccountName, FileName, FolderPath, SHA256, ParentHash = InitiatingProcessSHA256, ParentFile = InitiatingProcessFileName, ParentFolder = InitiatingProcessFolderPath, Cmd = "", ParentCmd = substring(InitiatingProcessCommandLine, 0, 260)
 ),
 (
     AlertEvidence
     | where Timestamp > ago(Lookback)
     | where tolower(SHA256) in~ (AllHashes)
-    | project Timestamp, Source = "AlertEvidence", DeviceName, Account = coalesce(AccountUpn, AccountName), FileName, FolderPath, SHA256, ParentHash = "", Cmd = strcat(Title, " ", substring(ProcessCommandLine, 0, 180))
+    | project Timestamp, Source = "AlertEvidence", DeviceName, Account = coalesce(AccountUpn, AccountName), FileName, FolderPath, SHA256, ParentHash = "", ParentFile = "", ParentFolder = "", Cmd = substring(ProcessCommandLine, 0, 260), ParentCmd = ""
 )
-| extend MatchedHash = iff(tolower(SHA256) in~ (AllHashes), tolower(SHA256), tolower(ParentHash))
+| mv-expand MatchField = dynamic(["SHA256", "InitiatingProcessSHA256"]) to typeof(string)
+| extend MatchedHash = tolower(iff(MatchField == "SHA256", SHA256, ParentHash))
+| where isnotempty(MatchedHash) and MatchedHash in~ (AllHashes)
+| extend MatchedFile = iff(MatchField == "SHA256", FileName, ParentFile), MatchedFolder = iff(MatchField == "SHA256", FolderPath, ParentFolder), MatchedCmd = iff(MatchField == "SHA256", Cmd, ParentCmd)
 | extend MatchSource = case(MatchedHash in~ (ReportedFileHashes) and MatchedHash in~ (SuspectHashes), "Suspect and publicly reported", MatchedHash in~ (SuspectHashes), "Suspect hash list", "Publicly reported hash list")
-| summarize Events = count(), Sources = make_set(Source, 3), Accounts = make_set_if(Account, isnotempty(Account), 5), Files = make_set(FileName, 10), Folders = make_set(FolderPath, 6), Cmds = make_set_if(Cmd, isnotempty(Cmd), 5), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by DeviceName, MatchedHash, MatchSource
+| summarize Events = count(), Sources = make_set(Source, 3), Accounts = make_set_if(Account, isnotempty(Account), 5), Files = make_set_if(MatchedFile, isnotempty(MatchedFile), 10), Folders = make_set_if(MatchedFolder, isnotempty(MatchedFolder), 6), Cmds = make_set_if(MatchedCmd, isnotempty(MatchedCmd), 5), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by DeviceName, MatchedHash, MatchField, MatchSource
 | extend Timestamp = FirstSeen, Severity = iff(MatchSource has "reported" or MatchSource has "Suspect and", "High", "Medium"), TimestampUtc = format_datetime(FirstSeen, "yyyy-MM-dd HH:mm:ss"), LastSeenUtc = format_datetime(LastSeen, "yyyy-MM-dd HH:mm:ss"), AfterContainment = case(isnull(ContainmentTime), "Containment time not set", LastSeen > ContainmentTime, "Yes", "No")
-| project Severity, Timestamp, TimestampUtc, LastSeenUtc, AfterContainment, DeviceName, MatchedHash, MatchSource, Events, Sources, Accounts, Files, Folders, Cmds
+| project Severity, Timestamp, TimestampUtc, LastSeenUtc, AfterContainment, DeviceName, MatchedHash, MatchField, MatchSource, Events, Sources, Accounts, Files, Folders, Cmds
 | sort by Timestamp asc
 | take 200

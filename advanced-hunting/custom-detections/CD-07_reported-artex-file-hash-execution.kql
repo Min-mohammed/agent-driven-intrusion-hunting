@@ -1,8 +1,8 @@
-// DETECTION: CD-07 Reported ARTEX file hash execution
+// DETECTION: CD-07 Execution of a file matching a reported framework hash
 // MITRE ATT&CK: T1204, T1059
-// PURPOSE: A process started whose image hash is a reported ARTEX payload or loader hash.
+// PURPOSE: A process image matched a hash reported for one of several frameworks. Confirm the upstream context before attributing the event.
 // FREQUENCY: Continuous (NRT)
-// SEVERITY: Critical
+// SEVERITY: High
 // IMPACTED ASSETS: Device
 // TABLES: DeviceProcessEvents
 DeviceProcessEvents

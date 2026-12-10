@@ -52,9 +52,11 @@ CD-08 and CD-10 use the offensive tool user-agent list. They do not use generic 
 
 CD-01 matches the bare probe token `artx` only when the file name or command line starts with it. A free `has` on that token would match unrelated commands.
 
-CD-09 drops the case of exactly one IPv4 address and one IPv6 address. That pair is a dual-stack client, not token replay.
+CD-09 suppresses a token seen from exactly one IPv4 and one IPv6 address to reduce dual-stack noise. Those addresses may belong to different clients; the suppression can hide real token reuse. Conversely, two addresses do not by themselves prove replay.
 
-CD-02 alerts when any listed web worker starts a shell. A Node or Java parent that starts Python is included. CD-05 alerts when a web server process writes a script or a runnable file, including during an application deploy. CD-06 includes request-capture domains such as ngrok and webhook.site, so an expected tunnel will alert.
+CD-02 alerts when any listed web worker starts a shell. A Node or Java parent that starts Python is included. CD-05 alerts when a web server process writes a script or a runnable file, including during an application deploy.
+
+CD-06 matches a listed IP or the destination hostname in `RemoteUrl`, including true subdomains. For example, `demo.webhook.site` matches; `webhook.site.example.invalid` and a mention of `webhook.site` only in a path or process command line do not. It includes a separate list of shared callback and tunnel services, so an authorized tunnel can match. Check `ActionType`: a failed connection is an attempt, not a completed session.
 
 ## Rule catalog
 
@@ -67,8 +69,8 @@ The table lists the frequency, severity, MITRE techniques, and impacted asset fo
 | CD-03 AI agent CLI spawning offensive security tools | Hourly | High | T1059, T1046, T1588.002 | Device |
 | CD-04 Offensive agent framework process artifacts | Continuous (NRT) | High | T1059, T1588.002, T1610 | Device |
 | CD-05 Web server writing script or ARTEX tooling file | Continuous (NRT) | High | T1505.003, T1105, T1036 | Device |
-| CD-06 Reported ARTEX infrastructure or callback connection | Continuous (NRT) | High | T1071, T1105 | Device |
-| CD-07 Reported ARTEX file hash execution | Continuous (NRT) | Critical | T1204, T1059 | Device |
+| CD-06 Connection to reported infrastructure or a callback service | Continuous (NRT) | High | T1071, T1105 | Device |
+| CD-07 Execution of a file matching a reported framework hash | Continuous (NRT) | High | T1204, T1059 | Device |
 | CD-08 Service principal sign-in from reported infrastructure or tool user agent | Hourly | High | T1078.004, T1071 | Cloud Application (OAuth Application Related Evidence) |
 | CD-09 Graph API token used from multiple IPs | Hourly | High | T1528, T1550.001 | User (delegated) / OAuth Application Related Evidence |
 | CD-10 Entra sign-in with offensive tool user agent | Hourly | High | T1078.004, T1071 | User |

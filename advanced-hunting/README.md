@@ -2,7 +2,7 @@
 
 Copy-paste Advanced Hunting KQL queries adapted from the v6.4 Sentinel workbook to detect and hunt ARTEX and similar automated, agent-driven offensive tooling. This folder contains 56 interactive hunting queries and 10 Defender XDR custom detection rules across 19 generic Defender XDR and Microsoft Entra tables.
 
-All queries use `Timestamp`, inline default marker lists from the v6.4 workbook, and zero Sentinel workbook placeholders. You can paste any file into `security.microsoft.com` under **Hunting -> Advanced hunting** and run it directly.
+The query files use Defender table names and do not require Sentinel workbook placeholders. Paste one `.kql` file into **Hunting -> Advanced hunting** in the Defender portal. Execution depends on your tenant's licenses, permissions, and available tables. Check the `let` inputs before interpreting results.
 
 ## Schema currency
 
@@ -66,7 +66,15 @@ Run the included verifier after any query change to validate every `.kql` file a
 python advanced-hunting/tools/verify_queries.py
 ```
 
-The verifier checks live table names, direct column references, header completeness, balanced brackets, forbidden Sentinel placeholders or deprecated tables, and Defender Custom Detection Rule column requirements.
+The verifier checks names against the bundled snapshot, direct column references, headers, brackets, placeholders, and custom detection conventions. It does not execute KQL. For a repeatable local engine run and the separate Defender lab procedure, use [the verification skill](../.github/skills/verify-advanced-hunting/SKILL.md).
+
+The default indicators cover multiple frameworks. In [the cited upstream v2.12.0 indicator file](https://github.com/ThreatDefence/agentic-attack-detections/blob/v2.12.0/iocs/indicators.csv), only 8 of the 30 default hashes are tagged `artex`. A hash match identifies file content, not the actor, intent, or origin of an execution. Check the source, confidence and reporting date before escalating an indicator hit.
+
+The [reviewed defaults](tools/reported-indicators.json) contain **113 IPs, 57 domains, and 30 SHA-256 values**. Each matched the value **and type** in the pinned source; entries past their upstream `review_by` date on 2026-12-09 were excluded. The separate callback-service list is a hunting heuristic, not a list of confirmed hostile infrastructure. These are the Defender pack defaults, not a revision of the Sentinel workbook.
+
+The static verifier checks the query copies against the reviewed defaults. To repeat the provenance check, download the **raw** `indicators.csv` from the linked tag without converting its line endings, then run `python advanced-hunting/tools/verify_queries.py --indicator-source indicators.csv`. It verifies the file's SHA-256 before comparing values and review dates. A source change requires a new review, not just a checksum edit.
+
+In the `AH-T8-02` hash sweep, `MatchField` identifies the event's file/image hash or the initiating process hash. `Files`, `Folders`, and `Cmds` describe the matching side; `Accounts` are from the source event. If both hashes match, the event contributes to both field groups. Do not sum those groups as unique events.
 
 ## Start and telemetry readiness (`00-start/`)
 
@@ -171,8 +179,8 @@ See [`custom-detections/README.md`](custom-detections/README.md) for deployment 
 | CD-03 | [`CD-03_ai-agent-cli-spawning-offensive-security-tools.kql`](custom-detections/CD-03_ai-agent-cli-spawning-offensive-security-tools.kql) (AI agent CLI spawning offensive security tools) | Hourly | High | T1059, T1046, T1588.002 | `DeviceProcessEvents` |
 | CD-04 | [`CD-04_offensive-agent-framework-process-artifacts.kql`](custom-detections/CD-04_offensive-agent-framework-process-artifacts.kql) (Offensive agent framework process artifacts) | Continuous (NRT) | High | T1059, T1588.002, T1610 | `DeviceProcessEvents` |
 | CD-05 | [`CD-05_web-server-writing-script-or-artex-tooling-file.kql`](custom-detections/CD-05_web-server-writing-script-or-artex-tooling-file.kql) (Web server writing script or ARTEX tooling file) | Continuous (NRT) | High | T1505.003, T1105, T1036 | `DeviceFileEvents` |
-| CD-06 | [`CD-06_reported-artex-infrastructure-or-callback-connection.kql`](custom-detections/CD-06_reported-artex-infrastructure-or-callback-connection.kql) (Reported ARTEX infrastructure or callback connection) | Continuous (NRT) | High | T1071, T1105 | `DeviceNetworkEvents` |
-| CD-07 | [`CD-07_reported-artex-file-hash-execution.kql`](custom-detections/CD-07_reported-artex-file-hash-execution.kql) (Reported ARTEX file hash execution) | Continuous (NRT) | Critical | T1204, T1059 | `DeviceProcessEvents` |
+| CD-06 | [`CD-06_reported-artex-infrastructure-or-callback-connection.kql`](custom-detections/CD-06_reported-artex-infrastructure-or-callback-connection.kql) (Connection to reported infrastructure or a callback service) | Continuous (NRT) | High | T1071, T1105 | `DeviceNetworkEvents` |
+| CD-07 | [`CD-07_reported-artex-file-hash-execution.kql`](custom-detections/CD-07_reported-artex-file-hash-execution.kql) (Execution of a file matching a reported framework hash) | Continuous (NRT) | High | T1204, T1059 | `DeviceProcessEvents` |
 | CD-08 | [`CD-08_spn-signin-from-reported-infra-or-tool-user-agent.kql`](custom-detections/CD-08_spn-signin-from-reported-infra-or-tool-user-agent.kql) (Service principal sign-in from reported infrastructure or tool user agent) | Hourly | High | T1078.004, T1071 | `EntraIdSpnSignInEvents` |
 | CD-09 | [`CD-09_graph-api-token-used-from-multiple-ips.kql`](custom-detections/CD-09_graph-api-token-used-from-multiple-ips.kql) (Graph API token used from multiple IPs) | Hourly | High | T1528, T1550.001 | `GraphAPIAuditEvents` |
 | CD-10 | [`CD-10_entra-signin-with-offensive-tool-user-agent.kql`](custom-detections/CD-10_entra-signin-with-offensive-tool-user-agent.kql) (Entra sign-in with offensive tool user agent) | Hourly | High | T1078.004, T1071 | `EntraIdSignInEvents` |

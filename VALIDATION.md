@@ -6,7 +6,7 @@ Date: 2026-12-09. Version 6.5. Scope: the workbook JSON, the ARM template, the 1
 
 ## Verification scope
 
-All 176 workbook queries and the workbook/ARM JSON passed static schema checking and automated linting below. Initial import and query execution were also tested in a live Microsoft Sentinel workspace; optional connectors and third-party tables vary by environment, so run `TEST_PLAN.md` section 1 when deploying to a new workspace.
+The current workbook contains 179 query tiles: 175 Logs, three Azure Resource Graph, and one ARM. Hidden parameter queries are separate from that count. The historical linter output below reports 176 tiles for an earlier build; it is not a verification result for all 179 current tiles. Initial import and query execution were previously tested in a live Microsoft Sentinel workspace. Optional connectors and third-party tables vary, so run `TEST_PLAN.md` section 1 when deploying to a new workspace. The separate `advanced-hunting/` pack is not included in the workbook totals.
 
 ## What version 2 changed, and what each change rests on
 
@@ -276,4 +276,3 @@ The vendor blog post named in the build request (a November 2026 threat intellig
 11. **Source control audit tables (T5-13, T5-16).** The column names were verified against the Microsoft Sentinel GitHub solution definition, not the Azure Monitor table reference (custom tables are not in it), and are read through `column_ifexists()`. If a workspace has a table that lacks a column, the value is empty; `runner_name_s` and `actor_ip_s` on the polling table are not in the solution parser and are unverified.
 12. **Machine-style names (T5-14, T5-17).** The name pattern (the letter i, four to six digits, an optional suffix) is fixed in the queries. A deployment that names objects that way for its own reasons will show Low rows.
 13. **Term matching and underscores.** `has` and `has_any` match terms; Learn defines a term as a run of letters and digits, so an underscore separates terms. This was not run on a workspace. Test plan scenario D lists the strings to check (an `artx_` file name, a `zzz_nonexistent_abc.txt` key, `ETH_PRIV_KEY` in a command line, a bucket named `contoso-redteam-docs` that must not match); if one is missed, the matching entry needs the prefix or substring form.
-
